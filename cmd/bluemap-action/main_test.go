@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -42,7 +43,11 @@ unknown = "warn"
 				t.Fatal(err)
 			}
 			write("config/maps/demo.conf", "name: \"Static\"")
-			write(bluemap.CLIJarName("5.31"), "cached CLI")
+			web := zipFiles(t, map[string]string{
+				"index.html":           `<script src="./assets/index-test.js"></script>`,
+				"assets/index-test.js": `".prbm" "/textures.json"`,
+			})
+			write(bluemap.CLIJarName("5.31"), zipFiles(t, map[string]string{"de/bluecolored/bluemap/webapp.zip": web}))
 			var data bytes.Buffer
 			gz := gzip.NewWriter(&data)
 			tw := tar.NewWriter(gz)
@@ -116,7 +121,7 @@ unknown = "warn"
 				if server != dir || mc != "1.21.11" || jar != filepath.Join(dir, bluemap.CLIJarName("5.31")) {
 					t.Errorf("bad render args %q %q %q", jar, server, mc)
 				}
-				for _, file := range []string{"world/level.dat", "web/lang/en.conf", "web/netlify.toml"} {
+				for _, file := range []string{"world/level.dat", "web/lang/en.conf", "web/netlify.toml", "web/index.html"} {
 					if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
 						t.Error(err)
 					}
@@ -124,10 +129,8 @@ unknown = "warn"
 				if tc == "render error" {
 					return 0, nil, errors.New("render stopped")
 				}
-				if err := os.MkdirAll(filepath.Join(dir, "web/assets"), 0755); err != nil {
-					t.Fatal(err)
-				}
-				write("web/assets/index-test.js", ".prbm /textures.json")
+				write("web/settings.json", "{}")
+				write("web/lang/en.conf", "replaced by BlueMap")
 				return time.Second, []string{"monitor warning"}, nil
 			}
 			err := run(t.Context(), opts)
@@ -162,7 +165,11 @@ unknown = "warn"
 					t.Error("missing render warning")
 				}
 				content, err := os.ReadFile(filepath.Join(dir, "web/assets/index-test.js"))
-				if err != nil || string(content) != ".prbm.gz /textures.json.gz" || strings.Contains(summary, "File Count** | N/A") || !strings.Contains(summary, "BlueMap CLI Duration** | 1s") {
+				lang, langErr := os.ReadFile(filepath.Join(dir, "web/lang/en.conf"))
+				if langErr != nil || !bytes.Contains(lang, []byte("bluemap-action")) {
+					t.Errorf("language was not restored: %v", langErr)
+				}
+				if err != nil || string(content) != `".prbm.gz" "/textures.json.gz"` || strings.Contains(summary, "File Count** | N/A") || !strings.Contains(summary, "BlueMap CLI Duration** | 1s") {
 					t.Errorf("web output %s, %v summary %s", content, err, summary)
 				}
 			}
@@ -202,5 +209,41 @@ func TestForceGuards(t *testing.T) {
 	_ = run(t.Context(), opts)
 	if entries := opts.notices.Entries(); len(entries) < 1 || !strings.Contains(entries[0].Message, "-force-maps") {
 		t.Fatalf("missing warning: %v", entries)
+	}
+}
+
+func zipFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for name, content := range files {
+		f, err := w.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(f, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func TestMissingWebSettings(t *testing.T) {
+	for _, conf := range []string{"enabled: true", "enabled: false", "webroot: other"} {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "config"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config/webapp.conf"), []byte(conf), 0644); err != nil {
+			t.Fatal(err)
+		}
+		notices := notice.New(io.Discard, io.Discard, false)
+		err := finalizeWeb(dir, notices)
+		if (err != nil) != (conf == "enabled: true") || err == nil && len(notices.Entries()) != 1 {
+			t.Errorf("%s: %v, %v", conf, err, notices.Entries())
+		}
 	}
 }

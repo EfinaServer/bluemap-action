@@ -26,7 +26,7 @@ type Result struct {
 // the web directory untouched and returns the reason to the caller.
 func Sync(o Options) (Result, error) {
 	var result Result
-	reason, err := configReason(o.ServerDir)
+	reason, err := SkipReason(o.ServerDir)
 	if err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("Cannot interpret webapp.conf (%v); assuming enabled with webroot web", err))
 	} else if reason != "" {

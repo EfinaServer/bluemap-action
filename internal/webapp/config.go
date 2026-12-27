@@ -13,9 +13,10 @@ import (
 
 var assignment = regexp.MustCompile(`^([\w-]+)\s*[:=]\s*("(?:[^"\\]|\\.)*"|[\w./-]+|\[[^\]]*\]?)[ \t]*,?\s*(?:(?:#|//).*)?$`)
 
+// SkipReason explains why BlueMap will not manage the default web directory.
 // Only interpret the flat, literal settings used in the CLI's webapp.conf.
 // Includes, substitutions and ambiguous overrides require a HOCON parser.
-func configReason(serverDir string) (string, error) {
+func SkipReason(serverDir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(serverDir, "config", "webapp.conf"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil

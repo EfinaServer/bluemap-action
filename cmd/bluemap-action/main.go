@@ -24,6 +24,7 @@ import (
 	"github.com/EfinaServer/bluemap-action/internal/netlify"
 	"github.com/EfinaServer/bluemap-action/internal/notice"
 	"github.com/EfinaServer/bluemap-action/internal/pterodactyl"
+	"github.com/EfinaServer/bluemap-action/internal/webapp"
 )
 
 // version is set at build time via -ldflags "-X main.version=..."
@@ -265,7 +266,24 @@ func run(ctx context.Context, opts runOptions) (err error) {
 		return fmt.Errorf("💥  error downloading BlueMap CLI: %w", err)
 	}
 
-	// Step 4: Deploy language files before rendering.
+	// Step 4: Sync the frontend and deploy language files before rendering.
+	if srv.Config.ResolveWebSync() == config.WebSyncAuto {
+		result, err := webapp.Sync(webapp.Options{
+			JarPath: jarPath, ServerDir: srv.Dir, ProjectName: projectName, MinecraftVersion: srv.Config.MinecraftVersion,
+			Title: srv.Config.Web.Title, Description: srv.Config.Web.Description,
+		})
+		for _, warning := range result.Warnings {
+			notices.Warning("Web sync", warning)
+		}
+		if err != nil {
+			return fmt.Errorf("syncing webapp: %w", err)
+		}
+		if !result.Synced {
+			fmt.Printf("  Skipping web sync: %s\n", result.Reason)
+		}
+	} else {
+		fmt.Println("  Skipping web sync: web_sync is off")
+	}
 	langDir := filepath.Join(srv.Dir, "web", "lang")
 	langCfg := lang.DeployConfig{
 		ToolVersion:      sum.toolVersion,
@@ -330,10 +348,13 @@ func run(ctx context.Context, opts runOptions) (err error) {
 	sum.renderedAt = time.Now().In(loc).Format(timestamp)
 	fmt.Printf("⏱   Render took %s\n", fmtDuration(renderDur))
 
-	// Step 8: Rewrite asset references to compressed variants.
-	fmt.Printf("\n✏️   Rewriting asset references to compressed variants...\n")
-	if err := assets.RewriteCompressedRefs(srv.Dir); err != nil {
-		return fmt.Errorf("💥  error rewriting asset references: %w", err)
+	// Step 8: BlueMap can install its own languages on first render.
+	langCfg.RenderTime = sum.renderedAt
+	if err := lang.Deploy(langDir, langCfg); err != nil {
+		return fmt.Errorf("💥  error deploying lang files: %w", err)
+	}
+	if err := finalizeWeb(srv.Dir, notices); err != nil {
+		return fmt.Errorf("💥  error finalizing compression: %w", err)
 	}
 
 	// Step 9: Analyze web output size after rendering.
@@ -350,4 +371,15 @@ func run(ctx context.Context, opts runOptions) (err error) {
 	}
 
 	return nil
+}
+
+func finalizeWeb(dir string, notices *notice.Collector) error {
+	// Scripts can change webapp.conf, even when web sync was turned off.
+	// If the output location is ambiguous, require normal settings validation.
+	if reason, err := webapp.SkipReason(dir); err == nil && reason != "" {
+		notices.Warning("Web output", "Skipping compression: "+reason)
+		return nil
+	}
+	fmt.Printf("\n✏️   Rewriting asset references to compressed variants...\n")
+	return assets.FinalizeCompression(dir)
 }
