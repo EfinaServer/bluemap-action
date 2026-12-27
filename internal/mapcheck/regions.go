@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -93,7 +94,7 @@ func hasRegions(folder string) (bool, error) {
 	return false, nil
 }
 
-func (m Map) checkRegions(in Input, absolute bool) (Status, string) {
+func (m *Map) checkRegions(in Input, absolute bool) (Status, string) {
 	ns, key, _ := strings.Cut(m.Dimension, ":")
 	if !filepath.IsLocal(ns) || strings.ContainsAny(ns, "/\\") || !filepath.IsLocal(key) ||
 		path.Clean(key) != key || key == "." || ns == "." {
@@ -106,10 +107,19 @@ func (m Map) checkRegions(in Input, absolute bool) (Status, string) {
 	modern := path.Join("dimensions", ns, key)
 	legacy := legacyDirs[m.Dimension]
 	folder, err := selectFolder(root, modern, legacy)
+	var related, unrelated alternateRoot
+	var sameGroup bool
+	if !absolute {
+		related, unrelated, sameGroup = m.alternateRoots(in, ns, key)
+	}
 	if err == nil {
 		var found bool
 		found, err = hasRegions(folder)
 		if found {
+			if sameGroup && related.root != "" {
+				return Renderable, fmt.Sprintf("%s: rendering %q from %q. The backup also has this dimension in %q. Check which copy you intend to render.",
+					m.File, m.Dimension, filepath.Join(folder, "region"), related.dir.Path+"/region")
+			}
 			return Renderable, ""
 		}
 	}
@@ -118,11 +128,27 @@ func (m Map) checkRegions(in Input, absolute bool) (Status, string) {
 	}
 	message := fmt.Sprintf("%s: no non-empty region files for %q in %q.", m.File, m.Dimension, filepath.Join(folder, "region"))
 	if !absolute {
-		if hint := m.alternative(in, folder); hint != "" {
+		if hint := m.directEvidence(in, folder); hint != "" {
 			return Broken, message + " " + hint + " " + keepTiles
 		}
+		if related.root != "" {
+			return Broken, message + " " + suggestion(in, related.dir, related.root, m.Dimension) + " " + keepTiles
+		}
 	}
-	return Empty, message + " This dimension may be disabled or unvisited."
+	exists, err := isDir(root)
+	if err != nil {
+		return Unknown, fmt.Sprintf("%s: cannot inspect world directory: %v", m.File, err)
+	}
+	if !exists {
+		m.MissingRoot = true
+		message += fmt.Sprintf(" World directory %q does not exist. BlueMap will skip this map. Remove `world` to silence this warning and preserve existing tiles.", root)
+	} else {
+		message += " This dimension may be disabled or unvisited."
+	}
+	if unrelated.root != "" {
+		message += fmt.Sprintf(" The backup has this dimension in a different world at %q.", unrelated.dir.Path+"/region")
+	}
+	return Empty, message
 }
 
 // Identify the dimension relative to a known world root. Do not interpret
@@ -150,7 +176,7 @@ func backupDimension(root, dir string) string {
 	return ""
 }
 
-func (m Map) alternative(in Input, folder string) string {
+func (m Map) directEvidence(in Input, folder string) string {
 	world := filepath.ToSlash(m.World)
 	// A directly named but unextracted world is a problem even if the
 	// backup only has regions for another dimension of that world.
@@ -176,14 +202,35 @@ func (m Map) alternative(in Input, folder string) string {
 			}
 		}
 	}
-	if hint != "" {
-		return hint
-	}
+	return hint
+}
 
-	// Other roots must be siblings of world_name and contain this exact
-	// dimension. An extracted world is preferable to an unrelated backup.
-	parent := path.Dir(in.WorldName)
+type alternateRoot struct {
+	root string
+	dir  RegionDir
+}
+
+func (m Map) alternateRoots(in Input, namespace, key string) (related, unrelated alternateRoot, sameGroup bool) {
+	if in.WorldName == "" {
+		return related, unrelated, false
+	}
+	base := path.Clean(in.WorldName)
+	group := []string{base, base + "_nether", base + "_the_end"}
+	if _, standard := legacyDirs[m.Dimension]; !standard {
+		// Bukkit appends the namespace and key to the level name. The
+		// key may itself contain slashes.
+		group = append(group, base+"_"+namespace+"_"+key)
+	}
+	world := filepath.ToSlash(m.World)
+	sameGroup = slices.Contains(group, world)
+	parent := path.Dir(base)
 	for _, dir := range in.RegionDirs {
+		for _, root := range group {
+			if root != world && backupDimension(root, dir.Path) == m.Dimension &&
+				(related.root == "" || (!related.dir.Extracted && dir.Extracted)) {
+				related = alternateRoot{root, dir}
+			}
+		}
 		rel := dir.Path
 		if parent != "." {
 			var ok bool
@@ -194,17 +241,11 @@ func (m Map) alternative(in Input, folder string) string {
 		}
 		name, _, _ := strings.Cut(rel, "/")
 		root := path.Join(parent, name)
-		if root == world || backupDimension(root, dir.Path) != m.Dimension {
-			continue
-		}
-		if dir.Extracted {
-			return suggestion(in, dir, root, m.Dimension)
-		}
-		if hint == "" || root == in.WorldName+"_nether" || root == in.WorldName+"_the_end" {
-			hint = suggestion(in, dir, root, m.Dimension)
+		if unrelated.root == "" && root != world && backupDimension(root, dir.Path) == m.Dimension {
+			unrelated = alternateRoot{root, dir}
 		}
 	}
-	return hint
+	return related, unrelated, sameGroup
 }
 
 func suggestion(in Input, dir RegionDir, root, dim string) string {

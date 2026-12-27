@@ -195,7 +195,9 @@ func TestBackupEvidence(t *testing.T) {
 		{"wrong root", "world_nether", "the_nether", modern, true, Broken, `world: "backup/world"`},
 		{"missed Spigot root", "backup/world_nether", "the_nether", split, false, Broken, `server_type = "plugin"`},
 		{"wrong root and extraction", "backup/world", "the_nether", split, false, Broken, `world: "backup/world_nether"`},
-		{"custom sibling", "backup/world", "demo:caves/deep", "backup/custom/dimensions/demo/caves/deep", false, Broken, "custom"},
+		{"custom sibling", "backup/world", "demo:caves/deep", "backup/custom/dimensions/demo/caves/deep", false, Empty, "custom"},
+		{"Bukkit custom dimension", "backup/world", "demo:caves/deep", "backup/world_demo_caves/deep/dimensions/demo/caves/deep", false, Broken, "world_demo_caves/deep"},
+		{"Bukkit custom root", "backup/world_demo_sky", "demo:sky", "backup/world/dimensions/demo/sky", true, Broken, `world: "backup/world"`},
 		{"explicit extra root", "other/nested", "overworld", "other/nested", false, Broken, "not extracted"},
 		{"explicit missed world", "other/nested", "overworld", "other/nested/DIM-1", false, Broken, "not extracted"},
 		{"non-world subtree", "other/nested", "overworld", "other/nested/archive/DIM-1", false, Empty, ""},
@@ -219,6 +221,9 @@ func TestBackupEvidence(t *testing.T) {
 				!strings.Contains(msg, "test-map.conf") || !strings.Contains(msg, tc.world+"/dimensions/") {
 				t.Fatalf("got %+v, ExplainEmpty = %v %q", r, broken, msg)
 			}
+			if !strings.Contains(msg, tc.hint) {
+				t.Errorf("missing %q in %q", tc.hint, msg)
+			}
 			if broken {
 				if len(r.Errors) != 1 || len(r.Warnings) != 0 {
 					t.Fatalf("errors: %+v", r)
@@ -232,6 +237,65 @@ func TestBackupEvidence(t *testing.T) {
 				t.Fatalf("warnings: %+v", r)
 			}
 		})
+	}
+}
+
+func TestUnrelatedWorldsDoNotMakeEmptyMapsBroken(t *testing.T) {
+	for _, tc := range []struct {
+		name, serverType, world, dimension, mainDir, unrelatedDir string
+	}{
+		{"Paper 1.21.11", "plugin", "world_nether", "the_nether", "world", "resource_nether/DIM-1"},
+		{"Spigot 26", "plugin", "world_nether", "the_nether", "world/dimensions/minecraft/overworld", "creative_nether/dimensions/minecraft/the_nether"},
+		{"vanilla", "vanilla", "world", "the_end", "world", "world_backup/DIM1"},
+		{"unified", "unified", "world", "the_end", "world/dimensions/minecraft/overworld", "creative_the_end/DIM1"},
+		{"modded vanilla", "vanilla", "world", "twilightforest:twilight_forest", "world", "world_old/dimensions/twilightforest/twilight_forest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := Input{ServerDir: t.TempDir(), WorldName: "world", ServerType: tc.serverType}
+			write(t, in.ServerDir, "config/maps/test.conf", fmt.Sprintf("world: %q\ndimension: %q", tc.world, tc.dimension))
+			region(t, &in, tc.mainDir, true)
+			region(t, &in, tc.unrelatedDir, false)
+			r := check(t, in)
+			if r.Maps[0].Status != Empty || len(r.Errors) != 0 || len(r.Warnings) != 1 ||
+				!strings.Contains(r.Warnings[0], tc.unrelatedDir) || strings.Contains(r.Warnings[0], "use world:") {
+				t.Fatalf("report: %+v", r)
+			}
+		})
+	}
+}
+
+func TestMissingRoot(t *testing.T) {
+	in := Input{ServerDir: t.TempDir(), WorldName: "world", ServerType: "plugin"}
+	write(t, in.ServerDir, "config/maps/nether.conf", "world: world_nether\ndimension: the_nether")
+	r := check(t, in)
+	if m := r.Maps[0]; m.Status != Empty || !m.MissingRoot || len(r.Warnings) != 1 || len(r.Errors) != 0 ||
+		!strings.Contains(m.Message, "BlueMap will skip this map") || !strings.Contains(m.Message, "Remove `world` to silence") {
+		t.Fatalf("missing root: %+v", r)
+	}
+	write(t, in.ServerDir, "world_nether/level.dat", "present")
+	if m := check(t, in).Maps[0]; m.Status != Empty || m.MissingRoot || strings.Contains(m.Message, "skip this map") {
+		t.Fatalf("existing empty root: %+v", m)
+	}
+}
+
+func TestDuplicateDimensionInSameWorldGroup(t *testing.T) {
+	in := Input{ServerDir: t.TempDir(), WorldName: "world", ServerType: "plugin"}
+	write(t, in.ServerDir, "config/maps/nether.conf", "world: world_nether\ndimension: the_nether")
+	region(t, &in, "world_nether/DIM-1", true)
+	region(t, &in, "resource_nether/DIM-1", true)
+	if r := check(t, in); r.Maps[0].Status != Renderable || len(r.Warnings)+len(r.Errors) != 0 {
+		t.Fatalf("unrelated root: %+v", r)
+	}
+	region(t, &in, "world/dimensions/minecraft/the_nether", true)
+	r := check(t, in)
+	if r.Maps[0].Status != Renderable || len(r.Errors) != 0 || len(r.Warnings) != 1 ||
+		!strings.Contains(r.Warnings[0], "world_nether/DIM-1") ||
+		!strings.Contains(r.Warnings[0], "world/dimensions/minecraft/the_nether") {
+		t.Fatalf("duplicate dimension: %+v", r)
+	}
+	write(t, in.ServerDir, "config/maps/nether.conf", "world: resource_nether\ndimension: the_nether")
+	if r := check(t, in); r.Maps[0].Status != Renderable || len(r.Warnings)+len(r.Errors) != 0 {
+		t.Fatalf("separate world's configured map: %+v", r)
 	}
 }
 
