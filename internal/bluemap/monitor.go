@@ -30,6 +30,7 @@ type monitor struct {
 	opts       RenderOptions
 	cancel     context.CancelFunc
 	static     int
+	expected   int
 	recognized bool
 	seen       map[string]bool
 	empty      chan mapcheck.Map
@@ -42,6 +43,11 @@ type monitor struct {
 func newMonitor(opts RenderOptions, cancel context.CancelFunc) *monitor {
 	m := &monitor{opts: opts, cancel: cancel, seen: make(map[string]bool),
 		empty: make(chan mapcheck.Map, len(opts.Maps)), checked: make(chan emptyResult, 1)}
+	for _, checked := range opts.Maps {
+		if !checked.MissingRoot {
+			m.expected++
+		}
+	}
 	go m.checkEmpty()
 	return m
 }
@@ -162,10 +168,10 @@ func (m *monitor) observe(msg, line string, warning bool) {
 		if err != nil {
 			return
 		}
-		failed := len(m.opts.Maps) - m.static - loaded
+		failed := m.expected - m.static - loaded
 		m.recognized = failed >= 0
 		if failed > 0 {
-			m.failure = fmt.Sprintf("BlueMap failed to load %d map(s) (selected: %d, static: %d, updating: %d)", failed, len(m.opts.Maps), m.static, loaded)
+			m.failure = fmt.Sprintf("BlueMap failed to load %d map(s) (expected: %d, static: %d, updating: %d)", failed, m.expected, m.static, loaded)
 			m.cancel()
 		}
 	case strings.HasPrefix(msg, "No regions found in world "):

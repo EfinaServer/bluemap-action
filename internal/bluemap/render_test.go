@@ -143,3 +143,15 @@ func TestInterruptRender(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingRootExcludedFromExpectedMaps(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m := newMonitor(RenderOptions{Maps: []mapcheck.Map{{ID: "overworld"}, {ID: "nether", Status: mapcheck.Empty, MissingRoot: true}}}, cancel)
+	w := m.stream(io.Discard)
+	io.WriteString(w, "[12:00:01 INFO] Start updating 1 maps ...\n")
+	w.finish()
+	if warnings, err := m.result(); err != nil || len(warnings) != 0 || ctx.Err() != nil {
+		t.Fatalf("%v, %v", err, warnings)
+	}
+}
