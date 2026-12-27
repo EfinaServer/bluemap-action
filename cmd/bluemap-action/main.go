@@ -255,7 +255,7 @@ func main() {
 		Mode:        srv.Config.ResolveDownloadMode(),
 		Connections: srv.Config.ResolveDownloadConnections(),
 	}
-	if err := extractor.DownloadAndExtractWorlds(downloadURL, srv.Dir, worlds, dlOpts); err != nil {
+	if err := extractor.DownloadAndExtractWorlds(ctx, downloadURL, srv.Dir, worlds, dlOpts); err != nil {
 		log.Fatalf("💥  error extracting worlds: %v", err)
 	}
 	downloadDur := time.Since(downloadStart)
