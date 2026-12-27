@@ -1,154 +1,59 @@
-# Development
+# Development and releases
 
-> **[繁體中文](../development.md)**
+[繁體中文](../development.md) · [Architecture](architecture.md) · [Caller example](../../README.en.md#quick-start)
 
-This document covers building bluemap-action from source, code conventions, and the CI/CD process.
+## Local build and tests
 
-## Building
-
-### Prerequisites
-
-- **Go 1.24.7+**
-- **Java runtime** — For running BlueMap CLI (during development/testing)
-
-### Build from Source
+Use Go 1.27.5 or later as specified in [go.mod](../../go.mod). The only external Go dependency is `github.com/BurntSushi/toml`. Once the toolchain and dependency are available, these checks run offline.
 
 ```bash
-# Basic build
-go build -o bluemap-action ./cmd/bluemap-action/
-
-# Build with version tag
+go build ./...
+go vet ./...
+go test ./...
+go test -race ./...
 go build -ldflags "-X main.version=$(git describe --tags --always --dirty)" \
   -o bluemap-action ./cmd/bluemap-action/
+./bluemap-action -h
 ```
 
-### Running Locally
+[CI](../../.github/workflows/ci.yml) runs the first three commands on pushes and pull requests targeting `main`. Tests cover the CLI, configuration, downloads, extraction, version checks, map checks, render monitoring, frontend, compression and languages. Put `*_test.go` files beside the code and use temporary directories, fixtures and local HTTP servers to avoid live panel access. For workflow changes, also run `actionlint` from the repository root with the runner labels from `.github/actionlint.yaml`.
+
+### Local rendering
+
+Use a separate test directory, verify [versions and world paths](configuration.md#version-checks) and export `PTERODACTYL_PANEL_URL` and `PTERODACTYL_API_KEY`. A real render accesses the network, clears marked worlds and runs local scripts. Install compatible Java (the workflow defaults to Temurin 25) and, for `.py` or `.sh` scripts, `python3` or `sh`.
 
 ```bash
-export PTERODACTYL_PANEL_URL="https://panel.example.com"
-export PTERODACTYL_API_KEY="your-api-key"
-
-# Specify server directory
-./bluemap-action -dir test/test-onlinemap
+./bluemap-action -dir onlinemap-01
 ```
 
-### CLI Arguments
+`-dir` defaults to `.`. Append `-force-render` for a full redraw or `-force-render -force-maps overworld,nether` for a selection. Both are CLI flags only. Review the [redraw limitations](../../README.en.md#forced-rendering) first.
 
-| Argument | Default | Description |
-|---|---|---|
-| `-dir` | `.` | Server directory containing `config.toml` |
+## Build and deployment
 
-## Code Conventions
+[build-map.yml](../../.github/workflows/build-map.yml) starts with `check-cache` on `runs-on-cache-hit` (5-minute limit). Any nonempty `cache-matched-key` from the `lookup-only` probe counts as a hit. A normal hit uses `runs-on-cache-hit`. A forced manual run takes precedence and uses `runs-on-cache-miss`, as does a miss.
 
-### Project Layout
+`build-map` has a 360-minute limit. When deployment is enabled it first checks the site ID and token. It checks out the caller repository, installs Java, resolves the binary tag and verifies the Linux amd64 binary against that release’s `checksums.txt`. Forced runs also check flag support. The CLI runs after cache restoration. With deployment enabled, Netlify CLI 27 runs `deploy --prod --no-build` from `web/`.
 
-- `cmd/` — Executable entry points
-- `internal/` — Internal packages (not importable by external projects)
-- Standard Go project layout
+### Cache keys and restore rules
 
-### Error Handling
+Build and [refresh](../../.github/workflows/refresh-cache.yml) use `{server-directory}/web/maps`. For `.` the `label` is the repository name. Other paths lose trailing slashes and replace each `/` with `-`, so `servers/east/` becomes `servers-east`. Avoid label collisions across sites. Use identical `server-directory` inputs and compatible runners for both workflows. The cache version depends on the path and compression tool. Branch scope also affects restoration.
 
-- Uses `fmt.Errorf` with `%w` for error wrapping
-- Config validation is fail-fast: missing required fields trigger `log.Fatal` immediately
-- Logging goes to stdout; warnings go to stderr
+| Purpose | Key |
+|---|---|
+| Build | `bluemap-maps-{label}-{run_id}-{run_attempt}` |
+| Refresh | `bluemap-maps-{label}-refresh-{run_id}-{run_attempt}` |
+| Shared restore prefix | `bluemap-maps-{label}-` |
 
-### Dependency Management
+- An exact match is reused without saving again. Otherwise the prefix can restore the latest eligible entry, including older key formats. A rerun changes `run_attempt`, allowing a new key.
+- A build can start from scratch after a probe miss. A probe hit followed by a restore miss fails the build. After a prefix hit or fresh build, `actions/cache` attempts to save only on job success. A deployment failure also prevents saving.
+- Refresh has a 30-minute limit. Missing caches and restores with no map files produce warnings and skip saving. Allow enough disk to unpack and repack the cache. Scheduling and storage limits can affect [cache retention](../../README.en.md#refreshing-the-cache).
 
-The project depends only on `github.com/BurntSushi/toml`. Everything else uses the Go standard library. Carefully evaluate necessity before adding new dependencies.
+## Release, testing and rollback
 
-### Testing
+**Only a manual [Release](../../.github/workflows/release.yml) run publishes binaries.** Do not push the tag first. The workflow rejects existing tags. Callers on `@main` receive workflow changes directly, while `bluemap-action-version: latest` changes binaries when a stable release becomes latest.
 
-No test files exist yet. When adding tests, follow Go conventions by placing `*_test.go` files alongside source files.
-
-## Release Process
-
-Pushing a tag matching the `v*` pattern triggers the release pipeline via GitHub Actions (`.github/workflows/release.yml`):
-
-1. Checkout with full Git history
-2. Set up Go environment (version from `go.mod`)
-3. Extract version from Git tag
-4. Cross-compile multi-platform binaries:
-   - `linux/amd64`, `linux/arm64`
-   - `darwin/amd64`, `darwin/arm64`
-   - `windows/amd64`
-5. Generate SHA256 checksums
-6. Create GitHub Release and upload all files
-
-### Creating a New Release
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-GitHub Actions will automatically handle building and publishing.
-
-## Reusable Workflow Development
-
-The reusable workflow is defined in `.github/workflows/build-map.yml` and can be called directly by other repositories.
-
-### Workflow Jobs
-
-The workflow consists of two jobs:
-
-#### 1. `check-cache` — Cache Detection & Runner Selection
-
-Runs on the `runs-on-cache-hit` runner (lightweight cache lookup only). Uses `actions/cache/restore` with `lookup-only: true` to probe for an existing `web/maps` cache without downloading files.
-
-- **Cache found** → selects the smaller `runs-on-cache-hit` runner for the build job
-- **No cache** → selects the larger `runs-on-cache-miss` runner for the build job
-
-#### 2. `build-map` — Build & Deploy
-
-Runs on the runner selected by `check-cache`. Steps:
-
-1. **Checkout** — Check out the caller repository
-2. **Set up Java** — Install Temurin JDK (default 21)
-3. **Download bluemap-action** — Download binary from GitHub Releases
-4. **Restore cache** — Restore `web/maps` cache (incremental rendering)
-5. **Build map** — Run bluemap-action
-6. **Deploy to Netlify** — Conditional deployment (controlled via `deploy-to-netlify`)
-
-### Incremental Rendering
-
-The workflow uses `actions/cache` to cache the `web/maps` directory. BlueMap CLI supports incremental rendering — previously rendered chunks are not reprocessed, significantly reducing subsequent render times.
-
-Cache key format:
-- Primary key: `bluemap-maps-{server-directory}-{run-id}`
-- Restore key: `bluemap-maps-{server-directory}-` (matches the most recent cache)
-
-### Cost Optimization
-
-The `check-cache` job automatically selects the appropriate runner size based on cache availability:
-
-- **Cache hit (incremental render)** — Uses the smaller `runs-on-cache-hit` runner (default: 2 vCPU), since only changed chunks need re-rendering
-- **Cache miss (full render)** — Uses the larger `runs-on-cache-miss` runner (default: 8 vCPU), needed for full map rendering
-
-The `check-cache` probe job runs on the `runs-on-cache-hit` runner since the cache lookup is lightweight and does not require the larger machine.
-
-### `refresh-cache.yml` — Cache Refresh
-
-GitHub Actions caches are automatically deleted after 7 days of not being accessed. While `build-map.yml` saves a new cache entry with a `run_id` key on each successful build (resetting the timer), a weekly render schedule sits right at the 7-day boundary — the cache could be evicted moments before the build starts, triggering an unexpected full render.
-
-`refresh-cache.yml` is designed to run every 5 days, proactively refreshing the cache before expiry:
-
-1. Restores the most recent `web/maps` cache using `restore-keys` (downloads to the runner)
-2. Saves the cache with a new `run_id` as the primary key at job end → creates a fresh entry, definitively resetting the 7-day timer
-3. Requires no checkout, Java, or Pterodactyl credentials — the smallest available runner suffices
-
-> **Why not just use `actions/cache/restore`?** GitHub's documentation states caches expire after "7 days of no access," but whether a restore (download) counts as "access" is not officially guaranteed. Using the full `actions/cache` (with save) ensures a new entry is created, explicitly resetting the timer without relying on undefined behavior.
-
-The cache key format is identical to `build-map.yml`, so caches are fully interchangeable between the two workflows:
-
-- Primary key: `bluemap-maps-{server-directory}-{run-id}`
-- Restore key: `bluemap-maps-{server-directory}-`
-
-### Testing the Reusable Workflow
-
-The project provides `.github/workflows/test-reusable-workflow.yml`, which can be manually triggered to test the reusable workflow:
-
-```bash
-gh workflow run test-reusable-workflow.yml
-```
-
-This will use the `test/test-onlinemap` directory for a test build.
+1. **Publish a prerelease.** Choose **Release → Run workflow** in GitHub Actions. Select the target ref and verify the commit. Enter an unused numeric `vMAJOR.MINOR.PATCH` as `version` and select `prerelease`. Use the intended stable version now for in-place promotion. A suffix such as `-rc.1` requires `prerelease`.
+2. **Check the artifacts.** The workflow validates the version and tag, runs `go vet ./...` and `go test ./...`, injects `-X main.version`, builds for [five targets](../../README.en.md#standalone-use) and produces SHA-256 entries in `checksums.txt`. It creates the tag and GitHub Release at the run’s `GITHUB_SHA`, generates release notes and uploads the files. Verify that the prerelease did not become `latest`.
+3. **Test the exact tag.** Manually run [Test Reusable Workflow](../../.github/workflows/test-reusable-workflow.yml). Replace `latest` in `bluemap-action-version` with the full tag and leave `deploy: false` (default). This uses `test/test-onlinemap`, a real panel backup, cache and runner time. Check versions, map loading, frontend sync and the summary. **Selecting `deploy` passes the Netlify token and deploys to the configured production site.**
+4. **Promote to stable.** After testing a stable-form tag, edit that release in GitHub Releases, clear the prerelease flag and verify it is the latest stable release. If testing a suffixed tag, run Release at the same commit with a new unused stable version and `prerelease` unchecked, then verify the new artifacts.
+5. **To roll back**, mark the affected release as a prerelease again and verify `latest`, or pin `bluemap-action-version` to a previous compatible tag. For `v1.4.0`, disable forced rendering and verify the old binary can handle your worlds and frontend. If the workflow is at fault, pin the `uses` reference to a compatible ref instead of `@main`. Reverting the binary does not restore a deployed site or cache.
