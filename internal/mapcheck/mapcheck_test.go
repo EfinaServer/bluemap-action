@@ -350,7 +350,7 @@ func TestAbsoluteAndUncertain(t *testing.T) {
 	region(t, &in, "world", true)
 	root := filepath.Join(t.TempDir(), "external")
 	write(t, in.ServerDir, "config/maps/test.conf", fmt.Sprintf("world: %q", root))
-	if m := check(t, in).Maps[0]; m.Status != Empty || !strings.Contains(m.Message, root) {
+	if m := check(t, in).Maps[0]; m.Status != Empty || m.MissingRoot || !strings.Contains(m.Message, root) || strings.Contains(m.Message, "skip this map") || !strings.Contains(m.Message, "absolute") {
 		t.Fatal(m)
 	}
 	write(t, root, "region/r.0.1.mca", "x")

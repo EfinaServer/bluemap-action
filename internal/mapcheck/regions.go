@@ -139,7 +139,9 @@ func (m *Map) checkRegions(in Input, absolute bool) (Status, string) {
 	if err != nil {
 		return Unknown, fmt.Sprintf("%s: cannot inspect world directory: %v", m.File, err)
 	}
-	if !exists {
+	if !exists && absolute {
+		message += fmt.Sprintf(" The absolute world path %q does not exist. Check the path on the machine running BlueMap.", root)
+	} else if !exists {
 		m.MissingRoot = true
 		message += fmt.Sprintf(" World directory %q does not exist. BlueMap will skip this map. Remove `world` to silence this warning and preserve existing tiles.", root)
 	} else {
