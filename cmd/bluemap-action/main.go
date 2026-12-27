@@ -17,6 +17,7 @@ import (
 	"github.com/EfinaServer/bluemap-action/internal/extractor"
 	"github.com/EfinaServer/bluemap-action/internal/lang"
 	"github.com/EfinaServer/bluemap-action/internal/netlify"
+	"github.com/EfinaServer/bluemap-action/internal/notice"
 	"github.com/EfinaServer/bluemap-action/internal/pterodactyl"
 )
 
@@ -190,6 +191,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("loading config: %v", err)
 	}
+	notices := notice.New(os.Stdout, os.Stderr, os.Getenv("GITHUB_ACTIONS") == "true")
+	for _, warning := range srv.Warnings {
+		notices.Warning("Configuration", warning)
+	}
 
 	worlds := srv.Config.ResolveWorlds()
 
@@ -329,5 +334,6 @@ func main() {
 	// Write GitHub Step Summary (no-op if not running inside GitHub Actions).
 	writeGitHubSummary(sum)
 
+	notices.PrintTotal()
 	fmt.Printf("\n✅  Done!\n")
 }
