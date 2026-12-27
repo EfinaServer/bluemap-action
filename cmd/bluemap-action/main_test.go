@@ -38,6 +38,10 @@ bluemap_version = "5.31"
 download_mode = "single"
 unknown = "warn"
 `)
+			if err := os.MkdirAll(filepath.Join(dir, "config/maps"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			write("config/maps/demo.conf", "name: \"Static\"")
 			write(bluemap.CLIJarName("5.31"), "cached CLI")
 			var data bytes.Buffer
 			gz := gzip.NewWriter(&data)
@@ -91,7 +95,11 @@ unknown = "warn"
 				opts.apiKey = ""
 			}
 			rendered := false
-			opts.render = func(ctx context.Context, jar, server, mc string) (time.Duration, error) {
+			opts.render = func(ctx context.Context, jar string, options bluemap.RenderOptions) (time.Duration, []string, error) {
+				server, mc := options.Input.ServerDir, options.MinecraftVersion
+				if len(options.Maps) != 1 || options.Maps[0].ID != "demo" {
+					t.Fatalf("wrong selection: %+v", options.Maps)
+				}
 				rendered = true
 				if server != dir || mc != "1.21.11" || jar != filepath.Join(dir, bluemap.CLIJarName("5.31")) {
 					t.Errorf("bad render args %q %q %q", jar, server, mc)
@@ -102,13 +110,13 @@ unknown = "warn"
 					}
 				}
 				if tc == "render error" {
-					return 0, errors.New("render stopped")
+					return 0, nil, errors.New("render stopped")
 				}
 				if err := os.MkdirAll(filepath.Join(dir, "web/assets"), 0755); err != nil {
 					t.Fatal(err)
 				}
 				write("web/assets/index-test.js", ".prbm /textures.json")
-				return time.Second, nil
+				return time.Second, []string{"monitor warning"}, nil
 			}
 			err := run(t.Context(), opts)
 			if (err == nil) != (tc == "success") || rendered != (tc == "success" || tc == "render error") {
@@ -138,6 +146,9 @@ unknown = "warn"
 				}
 			}
 			if tc == "success" {
+				if !strings.Contains(summary, "monitor warning") {
+					t.Error("missing render warning")
+				}
 				content, err := os.ReadFile(filepath.Join(dir, "web/assets/index-test.js"))
 				if err != nil || string(content) != ".prbm.gz /textures.json.gz" || strings.Contains(summary, "File Count** | N/A") || !strings.Contains(summary, "BlueMap CLI Duration** | 1s") {
 					t.Errorf("web output %s, %v summary %s", content, err, summary)

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/EfinaServer/bluemap-action/internal/mapcheck"
 )
 
 func TestChildEnvironment(t *testing.T) {
@@ -32,7 +34,7 @@ test -z "${PTERODACTYL_API_KEY+x}${PTERODACTYL_EXTRA+x}${GH_TOKEN+x}${GITHUB_TOK
 	if _, err := RunScripts(t.Context(), dir); err != nil {
 		t.Error(err)
 	}
-	if _, err := Render(t.Context(), "test.jar", dir, "1.21"); err != nil {
+	if _, _, err := Render(t.Context(), "test.jar", RenderOptions{MinecraftVersion: "1.21", Input: mapcheck.Input{ServerDir: dir}}); err != nil {
 		t.Error(err)
 	}
 }
