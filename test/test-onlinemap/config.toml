@@ -10,8 +10,8 @@ server_type = "vanilla"
 # Base world folder name (e.g. "world", "survival", etc.)
 world_name = "world"
 
-# Minecarft Render version
+# Minecraft render version
 mc_version = "1.21.11"
 
 # BlueMap CLI version to download and use for rendering
-bluemap_version = "5.16"
+bluemap_version = "5.31"
