@@ -143,16 +143,38 @@ func TestLargeModArray(t *testing.T) {
 	}
 }
 
-func TestLevelLimits(t *testing.T) {
-	for _, extra := range []string{
-		strings.Repeat("\x0a\x00\x00", 130),
-		tag(9, "list", "\x01"+integer(maxElements+1)),
-		tag(12, "array", integer(2147483647)),
-		tag(8, "large", nbtString(strings.Repeat("x", 65535))),
+func TestLargeNBTValues(t *testing.T) {
+	want := Level{"26.4", 5136, false}
+	const registryEntry = "\x08\x00\x01K\x00\x03key\x03\x00\x01V\x00\x00\x00\x01\x00"
+	for _, tc := range []struct{ name, extra string }{
+		{"40,000 byte string", tag(tagString, "mod", nbtString(strings.Repeat("x", 40000)))},
+		{"65,535 byte name and string", tag(tagString, strings.Repeat("x", 65535), nbtString(strings.Repeat("x", 65535)))},
+		{"350,000 entry registry", tag(tagList, "registry", "\x0a"+integer(350000)+strings.Repeat(registryEntry, 350000))},
+		{"depth 200", strings.Repeat("\x0a\x00\x00", 198) + strings.Repeat("\x00", 198)},
+		{"depth 512", strings.Repeat("\x0a\x00\x00", 510) + strings.Repeat("\x00", 510)},
 	} {
-		if _, err := readFixture(t, compress(t, root(extra))); !errors.Is(err, ErrLimit) {
-			t.Errorf("limit: %v", err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := readFixture(t, compress(t, root(tc.extra+levelData(want)))); err != nil || got != want {
+				t.Fatalf("ReadLevel = %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+func TestLevelLimits(t *testing.T) {
+	extra := strings.Repeat("\x0a\x00\x00", 511) + strings.Repeat("\x00", 511)
+	if _, err := readFixture(t, compress(t, root(extra))); !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "depth") {
+		t.Errorf("depth limit: %v", err)
+	}
+	for name, extra := range map[string]string{
+		"byte list":  tag(tagList, "list", "\x01"+integer(2147483647)),
+		"long array": tag(tagLongArray, "array", integer(2147483647)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := readFixture(t, compress(t, root(extra))); !errors.Is(err, ErrMalformed) {
+				t.Errorf("truncated oversized payload: %v", err)
+			}
+		})
 	}
 	path := filepath.Join(t.TempDir(), "level.dat")
 	if err := os.WriteFile(path, nil, 0600); err != nil {
@@ -164,7 +186,7 @@ func TestLevelLimits(t *testing.T) {
 	if _, err := ReadLevel(path); !errors.Is(err, ErrLimit) {
 		t.Fatalf("compressed size: %v", err)
 	}
-	// Exceed the decompressed byte budget without hitting the element limit.
+	// Exceed the decompressed byte budget using valid tags.
 	var compressed bytes.Buffer
 	w := gzip.NewWriter(&compressed)
 	if _, err := w.Write([]byte(tag(10, "", ""))); err != nil {
