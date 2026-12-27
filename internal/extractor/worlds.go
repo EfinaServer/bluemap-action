@@ -159,7 +159,10 @@ func extractWorlds(ctx context.Context, r io.Reader, result *Result) (err error)
 			continue
 		}
 		if path.IsAbs(header.Name) || strings.Contains(header.Name, "\\") || strings.Contains("/"+header.Name+"/", "/../") {
-			return fmt.Errorf("invalid archive path %q", header.Name)
+			if touchesWorld(header.Name, result.Worlds) {
+				return fmt.Errorf("invalid archive path %q", header.Name)
+			}
+			continue
 		}
 		name := path.Clean(header.Name)
 		world, rel := matchWorld(name, result.Worlds)
@@ -227,6 +230,19 @@ func extractWorlds(ctx context.Context, r io.Reader, result *Result) (err error)
 		}
 	}
 	return nil
+}
+
+// Check invalid paths only for selection, never for extraction. Reject
+// traversal both into and out of a selected root, even with mixed separators.
+func touchesWorld(name string, worlds []WorldResult) bool {
+	dir := "/"
+	for part := range strings.SplitSeq(strings.ReplaceAll(name, "\\", "/"), "/") {
+		dir = path.Join(dir, part)
+		if w, _ := matchWorld(dir[1:], worlds); w != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func matchWorld(name string, worlds []WorldResult) (*WorldResult, string) {

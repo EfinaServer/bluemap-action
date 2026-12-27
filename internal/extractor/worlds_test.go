@@ -78,6 +78,21 @@ func TestRejectUnmanagedRootsBeforeDownload(t *testing.T) {
 	}
 }
 
+func TestInvalidPathsOnlyFailSelectedWorlds(t *testing.T) {
+	for _, name := range []string{"saves/world/bad\\file", "./saves//world/../other", "saves\\world\\file", "/saves/world/file", "other/../saves/world/file"} {
+		data := archive(t, "saves/world/level.dat", name)
+		_, err := DownloadAndExtractWorlds(t.Context(), serveBackup(t, data), t.TempDir(), []string{"saves/world"}, DownloadOptions{Mode: "single"})
+		if err == nil || !strings.Contains(err.Error(), "invalid archive path") {
+			t.Errorf("expected invalid path for %q, got %v", name, err)
+		}
+	}
+	data := archive(t, "plugins/bad\\name", "saves/world_old\\x/region/r.0.0.mca", "other/../other/file", "/other/file", "saves/world/level.dat")
+	got, err := DownloadAndExtractWorlds(t.Context(), serveBackup(t, data), t.TempDir(), []string{"saves/world"}, DownloadOptions{Mode: "single"})
+	if err != nil || len(got.RegionDirs) != 0 || got.Worlds[0].Files != 1 {
+		t.Fatalf("unrelated invalid paths: %+v, %v", got, err)
+	}
+}
+
 func TestRejectInvalidArchives(t *testing.T) {
 	for _, names := range [][]string{{"other/level.dat"}, {"world/"}, {"world"}, {"world/level.dat", "./world/level.dat"}, {"world/../config/invalid"}, {"world/.bluemap-action"}} {
 		t.Run(names[0], func(t *testing.T) {
