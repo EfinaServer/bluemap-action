@@ -239,10 +239,17 @@ jobs:
           SERVER_DIR: ${{ inputs.server-directory }}
           FORCE: ${{ needs.check-cache.outputs.force }}
           FORCE_MAPS: ${{ inputs.force-maps }}
-          GH_TOKEN: ${{ github.token }}
+          BUILD_GITHUB_TOKEN: ${{ github.token }}
           PTERODACTYL_PANEL_URL: ${{ secrets.PTERODACTYL_PANEL_URL }}
           PTERODACTYL_API_KEY: ${{ secrets.PTERODACTYL_API_KEY }}
         run: |
+          declare +x build_token="$BUILD_GITHUB_TOKEN"
+          unset BUILD_GITHUB_TOKEN GH_TOKEN
+          # Older releases pass their entire environment to scripts and Java.
+          if help_text="$(bluemap-action -h 2>&1)" &&
+             grep -Eq '^[[:space:]]*-force-render([[:space:]]|$)' <<< "$help_text"; then
+            export GH_TOKEN="$build_token"
+          fi
           args=(-dir "$SERVER_DIR")
           if [[ "$FORCE" == true ]]; then
             args+=(-force-render)
@@ -251,6 +258,17 @@ jobs:
             fi
           fi
           bluemap-action "${args[@]}"
+
+      - name: Check Netlify files
+        if: inputs.deploy-to-netlify
+        working-directory: ${{ inputs.server-directory }}/web
+        run: |
+          for file in index.html settings.json; do
+            if [[ ! -f "$file" || ! -s "$file" ]]; then
+              echo "::error::Cannot deploy because web/$file is missing or empty."
+              exit 1
+            fi
+          done
 
       - name: Install Netlify CLI
         if: inputs.deploy-to-netlify
