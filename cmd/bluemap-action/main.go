@@ -322,6 +322,7 @@ func run(ctx context.Context, opts runOptions) (err error) {
 	if err != nil {
 		return fmt.Errorf("checking maps: %w", err)
 	}
+	before := guardTiles(srv.Dir, srv.Config.BlueMapVersion, &report)
 	for _, warning := range report.Warnings {
 		notices.Warning("Map configuration", warning)
 	}
@@ -343,6 +344,9 @@ func run(ctx context.Context, opts runOptions) (err error) {
 	}
 	if err != nil {
 		return fmt.Errorf("💥  error during rendering: %w", err)
+	}
+	if err := before.verify(srv.Dir); err != nil {
+		return err
 	}
 	sum.renderDur = &renderDur
 	sum.renderedAt = time.Now().In(loc).Format(timestamp)
