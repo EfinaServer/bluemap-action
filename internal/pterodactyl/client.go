@@ -1,7 +1,9 @@
 package pterodactyl
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,6 +40,12 @@ type Backup struct {
 }
 
 type backupListResponse struct {
+	Meta struct {
+		Pagination *struct {
+			Current int `json:"current_page"`
+			Total   int `json:"total_pages"`
+		} `json:"pagination"`
+	} `json:"meta"`
 	Object string `json:"object"`
 	Data   []struct {
 		Object     string `json:"object"`
@@ -52,12 +60,12 @@ type downloadResponse struct {
 	} `json:"attributes"`
 }
 
-func (c *Client) doRequest(method, path string) ([]byte, error) {
+func (c *Client) doRequest(ctx context.Context, path string) (body []byte, err error) {
 	url := c.PanelURL + path
 
-	req, err := http.NewRequest(method, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		return nil, errors.New("invalid panel URL")
 	}
 
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
@@ -66,41 +74,63 @@ func (c *Client) doRequest(method, path string) ([]byte, error) {
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("executing request to %s: %w", url, err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("panel request: %w", context.DeadlineExceeded)
+		}
+		return nil, errors.New("panel request failed; check the panel URL and connection")
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response body: %w", err)
-	}
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("API returned status %d for %s: %s", resp.StatusCode, url, string(body))
+		// Assume the server may echo credentials or a signed download link.
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		detail := strings.TrimSpace(string(snippet))
+		if strings.ContainsAny(detail, "?@") || strings.Contains(detail, "://") || c.APIKey != "" && strings.Contains(detail, c.APIKey) {
+			detail = "[redacted]"
+		}
+		return nil, fmt.Errorf("API returned status %d: %q", resp.StatusCode, detail)
 	}
-
-	return body, nil
+	return io.ReadAll(resp.Body)
 }
 
 // ListBackups returns all backups for a given server, sorted by creation time
 // (newest first).
-func (c *Client) ListBackups(serverID string) ([]Backup, error) {
-	body, err := c.doRequest("GET", "/api/client/servers/"+serverID+"/backups")
-	if err != nil {
-		return nil, err
-	}
-
-	var result backupListResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("decoding backup list: %w", err)
-	}
-
+func (c *Client) ListBackups(ctx context.Context, serverID string) ([]Backup, error) {
+	const maxPages = 10000
+	endpoint := "/api/client/servers/" + serverID + "/backups"
 	var backups []Backup
-	for _, d := range result.Data {
-		backups = append(backups, d.Attributes)
+	pages := 1
+	for page := 1; page <= pages; page++ {
+		path := endpoint
+		if page > 1 {
+			path += fmt.Sprintf("?page=%d", page)
+		}
+		body, err := c.doRequest(ctx, path)
+		if err != nil {
+			return nil, fmt.Errorf("listing backups on page %d: %w", page, err)
+		}
+		var result backupListResponse
+		if err := json.Unmarshal(body, &result); err != nil {
+			return nil, fmt.Errorf("decoding backup list: %w", err)
+		}
+		if p := result.Meta.Pagination; p != nil {
+			if page == 1 {
+				pages = p.Total
+			}
+			if p.Current != page || p.Total != pages || pages < 1 || pages > maxPages {
+				return nil, fmt.Errorf("invalid backup pagination on page %d: got page %d of %d", page, p.Current, p.Total)
+			}
+		} else if page > 1 {
+			return nil, fmt.Errorf("missing backup pagination on page %d", page)
+		}
+		for _, d := range result.Data {
+			backups = append(backups, d.Attributes)
+		}
 	}
-
-	sort.Slice(backups, func(i, j int) bool {
+	sort.SliceStable(backups, func(i, j int) bool {
 		return backups[i].CreatedAt.After(backups[j].CreatedAt)
 	})
 
@@ -108,8 +138,8 @@ func (c *Client) ListBackups(serverID string) ([]Backup, error) {
 }
 
 // GetLatestBackup returns the most recent successful backup for a server.
-func (c *Client) GetLatestBackup(serverID string) (*Backup, error) {
-	backups, err := c.ListBackups(serverID)
+func (c *Client) GetLatestBackup(ctx context.Context, serverID string) (*Backup, error) {
+	backups, err := c.ListBackups(ctx, serverID)
 	if err != nil {
 		return nil, err
 	}
@@ -124,8 +154,8 @@ func (c *Client) GetLatestBackup(serverID string) (*Backup, error) {
 }
 
 // GetBackupDownloadURL returns a signed download URL for the given backup.
-func (c *Client) GetBackupDownloadURL(serverID, backupUUID string) (string, error) {
-	body, err := c.doRequest("GET", "/api/client/servers/"+serverID+"/backups/"+backupUUID+"/download")
+func (c *Client) GetBackupDownloadURL(ctx context.Context, serverID, backupUUID string) (string, error) {
+	body, err := c.doRequest(ctx, "/api/client/servers/"+serverID+"/backups/"+backupUUID+"/download")
 	if err != nil {
 		return "", err
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -228,9 +229,10 @@ func main() {
 	}
 
 	// Step 1: Download and extract world data from Pterodactyl backup.
+	ctx := context.Background()
 	client := pterodactyl.NewClient(panelURL, apiKey)
 
-	backup, err := client.GetLatestBackup(srv.Config.ServerID)
+	backup, err := client.GetLatestBackup(ctx, srv.Config.ServerID)
 	if err != nil {
 		log.Fatalf("💥  error getting latest backup: %v", err)
 	}
@@ -241,7 +243,7 @@ func main() {
 
 	fmt.Printf("💾  Latest backup: %s (%s, %s)\n", backup.Name, backup.UUID, analyzer.FormatSize(backup.Bytes))
 
-	downloadURL, err := client.GetBackupDownloadURL(srv.Config.ServerID, backup.UUID)
+	downloadURL, err := client.GetBackupDownloadURL(ctx, srv.Config.ServerID, backup.UUID)
 	if err != nil {
 		log.Fatalf("💥  error getting download URL: %v", err)
 	}
