@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
-	"strings"
+	"syscall"
 	"time"
 
 	"github.com/EfinaServer/bluemap-action/internal/analyzer"
@@ -42,157 +43,86 @@ func getVersion() string {
 	return version
 }
 
-// fmtDuration formats a duration as a human-readable string (e.g. "1m 23s").
-func fmtDuration(d time.Duration) string {
-	d = d.Round(time.Second)
-	h := d / time.Hour
-	d -= h * time.Hour
-	m := d / time.Minute
-	d -= m * time.Minute
-	s := d / time.Second
-	if h > 0 {
-		return fmt.Sprintf("%dh %dm %ds", h, m, s)
-	}
-	if m > 0 {
-		return fmt.Sprintf("%dm %ds", m, s)
-	}
-	return fmt.Sprintf("%ds", s)
-}
-
-// buildSummary collects data during the run for the GitHub Step Summary.
-type buildSummary struct {
-	toolVersion    string
-	projectName    string
-	serverID       string
-	serverType     string
-	worldName      string
-	mcVersion      string
-	blueMapVersion string
-	renderTime     string
-	backupName     string
-	backupUUID     string
-	backupSize     int64
-	downloadDur    time.Duration
-	renderDur      time.Duration
-	worldRows      []analyzer.WorldSummaryRow
-	worldTotal     int64
-	webTotalSize   int64
-	webFileCount   int64
-	webMaxFileSize int64
-}
-
-// writeGitHubSummary writes a Markdown summary to $GITHUB_STEP_SUMMARY when
-// running inside a CI environment (CI=true). It is a no-op otherwise.
-func writeGitHubSummary(sum *buildSummary) {
-	if os.Getenv("CI") != "true" {
-		return
-	}
-
-	summaryPath := os.Getenv("GITHUB_STEP_SUMMARY")
-	if summaryPath == "" {
-		fmt.Fprintln(os.Stderr, "⚠️  CI=true but GITHUB_STEP_SUMMARY is not set; skipping summary")
-		return
-	}
-
-	f, err := os.OpenFile(summaryPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  could not open GITHUB_STEP_SUMMARY: %v\n", err)
-		return
-	}
-	defer f.Close()
-
-	var sb strings.Builder
-
-	sb.WriteString("## 🗺 BlueMap Build Summary\n\n")
-
-	// Server configuration table.
-	sb.WriteString("### 📋 Server Configuration\n\n")
-	sb.WriteString("| Property | Value |\n")
-	sb.WriteString("|:---|:---|\n")
-	sb.WriteString(fmt.Sprintf("| **Project** | `%s` |\n", sum.projectName))
-	sb.WriteString(fmt.Sprintf("| **Server ID** | `%s` |\n", sum.serverID))
-	sb.WriteString(fmt.Sprintf("| **Server Type** | `%s` |\n", sum.serverType))
-	sb.WriteString(fmt.Sprintf("| **World** | `%s` |\n", sum.worldName))
-	sb.WriteString(fmt.Sprintf("| **Minecraft** | `%s` |\n", sum.mcVersion))
-	sb.WriteString(fmt.Sprintf("| **BlueMap CLI** | `v%s` |\n", sum.blueMapVersion))
-	sb.WriteString(fmt.Sprintf("| **Rendered At** | %s |\n", sum.renderTime))
-	sb.WriteString("\n")
-
-	// Backup section.
-	sb.WriteString("### 💾 Backup\n\n")
-	sb.WriteString("| Property | Value |\n")
-	sb.WriteString("|:---|:---|\n")
-	sb.WriteString(fmt.Sprintf("| **Name** | %s |\n", sum.backupName))
-	sb.WriteString(fmt.Sprintf("| **UUID** | `%s` |\n", sum.backupUUID))
-	sb.WriteString(fmt.Sprintf("| **Size** | %s |\n", analyzer.FormatSize(sum.backupSize)))
-	sb.WriteString(fmt.Sprintf("| **Download + Extraction** | %s |\n", fmtDuration(sum.downloadDur)))
-	sb.WriteString("\n")
-
-	// Render section.
-	sb.WriteString("### 🔨 Render\n\n")
-	sb.WriteString("| Property | Value |\n")
-	sb.WriteString("|:---|---:|\n")
-	sb.WriteString(fmt.Sprintf("| **BlueMap CLI Duration** | %s |\n", fmtDuration(sum.renderDur)))
-	sb.WriteString("\n")
-
-	// World sizes section.
-	sb.WriteString("### 🌍 World Sizes\n\n")
-	sb.WriteString("| World | Size |\n")
-	sb.WriteString("|:---|---:|\n")
-	for _, row := range sum.worldRows {
-		if row.Found {
-			sb.WriteString(fmt.Sprintf("| %s | %s |\n", row.Label, analyzer.FormatSize(row.Size)))
-		} else {
-			sb.WriteString(fmt.Sprintf("| %s | *(not found)* |\n", row.Label))
-		}
-	}
-	sb.WriteString(fmt.Sprintf("| **TOTAL** | **%s** |\n", analyzer.FormatSize(sum.worldTotal)))
-	sb.WriteString("\n")
-
-	// Web output section.
-	sb.WriteString("### 📊 Web Output\n\n")
-	sb.WriteString("| Property | Value |\n")
-	sb.WriteString("|:---|---:|\n")
-	sb.WriteString(fmt.Sprintf("| **Total Size** | %s |\n", analyzer.FormatSize(sum.webTotalSize)))
-	sb.WriteString(fmt.Sprintf("| **File Count** | %d |\n", sum.webFileCount))
-	sb.WriteString(fmt.Sprintf("| **Largest File** | %s |\n", analyzer.FormatSize(sum.webMaxFileSize)))
-	sb.WriteString("\n")
-
-	if _, err := f.WriteString(sb.String()); err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  could not write to GITHUB_STEP_SUMMARY: %v\n", err)
-	}
+type runOptions struct {
+	serverDir   string
+	panelURL    string
+	apiKey      string
+	summaryPath string
+	ci          bool
+	notices     *notice.Collector
+	render      func(context.Context, string, string, string) (time.Duration, error)
 }
 
 func main() {
-	serverDir := flag.String("dir", ".", "server directory containing config.toml (e.g. onlinemap-01)")
-	flag.Parse()
-
-	panelURL := os.Getenv("PTERODACTYL_PANEL_URL")
-	apiKey := os.Getenv("PTERODACTYL_API_KEY")
-
-	if panelURL == "" {
-		log.Fatal("PTERODACTYL_PANEL_URL environment variable is required")
-	}
-	if apiKey == "" {
-		log.Fatal("PTERODACTYL_API_KEY environment variable is required")
+	flags := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
+	serverDir := flags.String("dir", ".", "server directory containing config.toml (e.g. onlinemap-01)")
+	err := flags.Parse(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
 	}
 
-	toolVersion := getVersion()
+	opts := runOptions{
+		serverDir:   *serverDir,
+		panelURL:    os.Getenv("PTERODACTYL_PANEL_URL"),
+		apiKey:      os.Getenv("PTERODACTYL_API_KEY"),
+		summaryPath: os.Getenv("GITHUB_STEP_SUMMARY"),
+		ci:          os.Getenv("CI") == "true",
+		notices:     notice.New(os.Stdout, os.Stderr, os.Getenv("GITHUB_ACTIONS") == "true"),
+		render:      bluemap.Render,
+	}
+	if err != nil {
+		finish(opts, &buildSummary{toolVersion: getVersion()}, err)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err = run(ctx, opts)
+	stop()
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+func finish(opts runOptions, sum *buildSummary, err error) {
+	if err != nil {
+		opts.notices.Error("Build failed", err.Error())
+	}
+	if opts.summaryPath != "" {
+		if writeErr := writeGitHubSummary(opts.summaryPath, sum, opts.notices.Entries()); writeErr != nil {
+			opts.notices.Warning("Summary", fmt.Sprintf("could not write GITHUB_STEP_SUMMARY: %v", writeErr))
+		}
+	} else if opts.ci {
+		opts.notices.Warning("Summary", "CI=true but GITHUB_STEP_SUMMARY is not set; skipping summary")
+	}
+	opts.notices.PrintTotal()
+	if err == nil {
+		fmt.Printf("\n✅  Done!\n")
+	}
+}
+
+func run(ctx context.Context, opts runOptions) (err error) {
+	sum := &buildSummary{toolVersion: getVersion()}
+	defer func() { finish(opts, sum, err) }()
+	notices := opts.notices
+	if opts.panelURL == "" {
+		return errors.New("PTERODACTYL_PANEL_URL environment variable is required")
+	}
+	if opts.apiKey == "" {
+		return errors.New("PTERODACTYL_API_KEY environment variable is required")
+	}
 	loc, err := time.LoadLocation("Asia/Taipei")
 	if err != nil {
-		log.Fatalf("loading timezone: %v", err)
+		return fmt.Errorf("loading timezone: %w", err)
 	}
 
-	renderTime := time.Now().In(loc).Format("2006-01-02 15:04 MST")
+	const timestamp = "2006-01-02 15:04 MST"
 
-	fmt.Printf("🗺  bluemap-action %s\n\n", toolVersion)
+	fmt.Printf("🗺  bluemap-action %s\n\n", sum.toolVersion)
 
 	// Load config from the server directory.
-	srv, err := config.Load(*serverDir)
+	srv, err := config.Load(opts.serverDir)
 	if err != nil {
-		log.Fatalf("loading config: %v", err)
+		return fmt.Errorf("loading config: %w", err)
 	}
-	notices := notice.New(os.Stdout, os.Stderr, os.Getenv("GITHUB_ACTIONS") == "true")
 	for _, warning := range srv.Warnings {
 		notices.Warning("Configuration", warning)
 	}
@@ -204,16 +134,8 @@ func main() {
 		projectName = srv.Config.Name
 	}
 
-	sum := &buildSummary{
-		toolVersion:    toolVersion,
-		projectName:    projectName,
-		serverID:       srv.Config.ServerID,
-		serverType:     srv.Config.ServerType,
-		worldName:      srv.Config.WorldName,
-		mcVersion:      srv.Config.MinecraftVersion,
-		blueMapVersion: srv.Config.BlueMapVersion,
-		renderTime:     renderTime,
-	}
+	sum.config = srv.Config
+	sum.projectName = projectName
 
 	fmt.Printf("📋  %s  (server: %s)\n", projectName, srv.Config.ServerID)
 	fmt.Printf("    server type:        %s\n", srv.Config.ServerType)
@@ -229,23 +151,20 @@ func main() {
 	}
 
 	// Step 1: Download and extract world data from Pterodactyl backup.
-	ctx := context.Background()
-	client := pterodactyl.NewClient(panelURL, apiKey)
+	client := pterodactyl.NewClient(opts.panelURL, opts.apiKey)
 
 	backup, err := client.GetLatestBackup(ctx, srv.Config.ServerID)
 	if err != nil {
-		log.Fatalf("💥  error getting latest backup: %v", err)
+		return fmt.Errorf("💥  error getting latest backup: %w", err)
 	}
 
-	sum.backupName = backup.Name
-	sum.backupUUID = backup.UUID
-	sum.backupSize = backup.Bytes
+	sum.backup = backup
 
 	fmt.Printf("💾  Latest backup: %s (%s, %s)\n", backup.Name, backup.UUID, analyzer.FormatSize(backup.Bytes))
 
 	downloadURL, err := client.GetBackupDownloadURL(ctx, srv.Config.ServerID, backup.UUID)
 	if err != nil {
-		log.Fatalf("💥  error getting download URL: %v", err)
+		return fmt.Errorf("💥  error getting download URL: %w", err)
 	}
 
 	fmt.Printf("⬇️   Downloading and extracting worlds: %v\n", worlds)
@@ -257,7 +176,7 @@ func main() {
 	}
 	extracted, err := extractor.DownloadAndExtractWorlds(ctx, downloadURL, srv.Dir, worlds, dlOpts)
 	if err != nil {
-		log.Fatalf("💥  error extracting worlds: %v", err)
+		return fmt.Errorf("💥  error extracting worlds: %w", err)
 	}
 	for _, world := range extracted.Worlds[1:] {
 		if world.Files == 0 {
@@ -266,14 +185,14 @@ func main() {
 	}
 	downloadDur := time.Since(downloadStart)
 
-	sum.downloadDur = downloadDur
+	sum.downloadDur = &downloadDur
 	fmt.Printf("⏱   Download + extraction took %s\n", fmtDuration(downloadDur))
 
 	// Step 2: Analyze extracted world sizes.
 	fmt.Println()
 	worldTotal, worldRows := analyzer.PrintWorldAnalysis(srv.Config.ServerType, srv.Dir, worlds)
 	sum.worldRows = worldRows
-	sum.worldTotal = worldTotal
+	sum.worldTotal = &worldTotal
 
 	// Step 3: Download BlueMap CLI.
 	fmt.Println()
@@ -284,27 +203,27 @@ func main() {
 	}
 	jarPath, err := bluemap.EnsureCLI(ctx, srv.Dir, artifact)
 	if err != nil {
-		log.Fatalf("💥  error downloading BlueMap CLI: %v", err)
+		return fmt.Errorf("💥  error downloading BlueMap CLI: %w", err)
 	}
 
 	// Step 4: Deploy language files before rendering.
 	langDir := filepath.Join(srv.Dir, "web", "lang")
 	langCfg := lang.DeployConfig{
-		ToolVersion:      toolVersion,
+		ToolVersion:      sum.toolVersion,
 		MinecraftVersion: srv.Config.MinecraftVersion,
 		ProjectName:      projectName,
-		RenderTime:       renderTime,
+		RenderTime:       time.Now().In(loc).Format(timestamp),
 	}
 
 	fmt.Printf("\n📝  Deploying language files → %s\n", langDir)
 	if err := lang.Deploy(langDir, langCfg); err != nil {
-		log.Fatalf("💥  error deploying lang files: %v", err)
+		return fmt.Errorf("💥  error deploying lang files: %w", err)
 	}
 
 	// Step 5: Deploy netlify.toml for static site hosting.
 	fmt.Printf("📝  Deploying netlify.toml → %s\n", filepath.Join(srv.Dir, "web"))
 	if err := netlify.DeployConfig(srv.Dir); err != nil {
-		log.Fatalf("💥  error deploying netlify.toml: %v", err)
+		return fmt.Errorf("💥  error deploying netlify.toml: %w", err)
 	}
 
 	// Step 6: Run custom scripts.
@@ -314,42 +233,37 @@ func main() {
 		notices.Warning("Custom scripts", warning)
 	}
 	if err != nil {
-		log.Fatalf("💥  error running custom scripts: %v", err)
+		return fmt.Errorf("💥  error running custom scripts: %w", err)
 	}
 
 	// Step 7: Execute BlueMap CLI rendering.
 	fmt.Printf("\n🔨  Running BlueMap CLI render...\n")
-	renderDur, err := bluemap.Render(ctx, jarPath, srv.Dir, srv.Config.MinecraftVersion)
+	renderDur, err := opts.render(ctx, jarPath, srv.Dir, srv.Config.MinecraftVersion)
 	if err != nil {
-		log.Fatalf("💥  error during rendering: %v", err)
+		return fmt.Errorf("💥  error during rendering: %w", err)
 	}
-	sum.renderDur = renderDur
+	sum.renderDur = &renderDur
+	sum.renderedAt = time.Now().In(loc).Format(timestamp)
 	fmt.Printf("⏱   Render took %s\n", fmtDuration(renderDur))
 
 	// Step 8: Rewrite asset references to compressed variants.
 	fmt.Printf("\n✏️   Rewriting asset references to compressed variants...\n")
 	if err := assets.RewriteCompressedRefs(srv.Dir); err != nil {
-		log.Fatalf("💥  error rewriting asset references: %v", err)
+		return fmt.Errorf("💥  error rewriting asset references: %w", err)
 	}
 
 	// Step 9: Analyze web output size after rendering.
 	fmt.Println()
 	webReport, err := analyzer.AnalyzeWebOutput(srv.Dir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  could not analyze web output: %v\n", err)
+		notices.Warning("Web output", fmt.Sprintf("could not analyze web output: %v", err))
 	} else {
-		sum.webTotalSize = webReport.TotalSize
-		sum.webFileCount = webReport.FileCount
-		sum.webMaxFileSize = webReport.MaxFileSize
+		sum.web = webReport
 		fmt.Printf("📊  Web Output Analysis\n")
 		fmt.Printf("    web/ total size:   %s\n", analyzer.FormatSize(webReport.TotalSize))
 		fmt.Printf("    web/ file count:   %d\n", webReport.FileCount)
 		fmt.Printf("    web/ largest file: %s\n", analyzer.FormatSize(webReport.MaxFileSize))
 	}
 
-	// Write GitHub Step Summary (no-op if not running inside GitHub Actions).
-	writeGitHubSummary(sum)
-
-	notices.PrintTotal()
-	fmt.Printf("\n✅  Done!\n")
+	return nil
 }

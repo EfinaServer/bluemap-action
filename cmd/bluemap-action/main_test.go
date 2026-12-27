@@ -1,0 +1,148 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/EfinaServer/bluemap-action/internal/bluemap"
+	"github.com/EfinaServer/bluemap-action/internal/notice"
+)
+
+func TestRun(t *testing.T) {
+	for _, tc := range []string{"success", "download error", "no primary", "render error", "missing credentials"} {
+		t.Run(tc, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, data string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("config.toml", `server_id = "demo"
+server_type = "plugin"
+world_name = "world"
+mc_version = "1.21.11"
+bluemap_version = "5.31"
+download_mode = "single"
+unknown = "warn"
+`)
+			write(bluemap.CLIJarName("5.31"), "cached CLI")
+			var data bytes.Buffer
+			gz := gzip.NewWriter(&data)
+			tw := tar.NewWriter(gz)
+			name := "world/level.dat"
+			if tc == "no primary" {
+				name = "world_nether/level.dat"
+			}
+			if err := tw.WriteHeader(&tar.Header{Name: name, Size: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write([]byte("x")); err != nil {
+				t.Fatal(err)
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := gz.Close(); err != nil {
+				t.Fatal(err)
+			}
+			panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/client/servers/demo/backups":
+					io.WriteString(w, `{"data":[{"attributes":{"uuid":"latest","name":"test backup","is_successful":true,"bytes":100,"created_at":"2026-01-01T00:00:00Z"}}]}`)
+				case "/api/client/servers/demo/backups/latest/download":
+					fmt.Fprintf(w, `{"attributes":{"url":"http://%s/archive?token=secret"}}`, r.Host)
+				case "/archive":
+					if r.Header.Get("Authorization") != "" {
+						t.Error("panel key sent with download")
+					}
+					if tc == "download error" {
+						http.Error(w, r.URL.String(), http.StatusForbidden)
+						return
+					}
+					w.Write(data.Bytes())
+				default:
+					t.Errorf("unexpected request %v", r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer panel.Close()
+			var log bytes.Buffer
+			opts := runOptions{
+				serverDir:   dir,
+				panelURL:    panel.URL,
+				apiKey:      "test",
+				summaryPath: filepath.Join(dir, "summary"),
+				notices:     notice.New(&log, io.Discard, true),
+			}
+			if tc == "missing credentials" {
+				opts.apiKey = ""
+			}
+			rendered := false
+			opts.render = func(ctx context.Context, jar, server, mc string) (time.Duration, error) {
+				rendered = true
+				if server != dir || mc != "1.21.11" || jar != filepath.Join(dir, bluemap.CLIJarName("5.31")) {
+					t.Errorf("bad render args %q %q %q", jar, server, mc)
+				}
+				for _, file := range []string{"world/level.dat", "web/lang/en.conf", "web/netlify.toml"} {
+					if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
+						t.Error(err)
+					}
+				}
+				if tc == "render error" {
+					return 0, errors.New("render stopped")
+				}
+				if err := os.MkdirAll(filepath.Join(dir, "web/assets"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				write("web/assets/index-test.js", ".prbm /textures.json")
+				return time.Second, nil
+			}
+			err := run(t.Context(), opts)
+			if (err == nil) != (tc == "success") || rendered != (tc == "success" || tc == "render error") {
+				t.Fatalf("render called: %v, error: %v", rendered, err)
+			}
+			b, readErr := os.ReadFile(opts.summaryPath)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			summary := string(b)
+			if !strings.Contains(log.String(), "Notices:") || strings.Contains(summary+log.String(), "token=secret") {
+				t.Errorf("log %s summary %s", log.String(), summary)
+			}
+			if tc == "download error" && (err == nil || !strings.Contains(err.Error(), "403")) {
+				t.Fatalf("missing HTTP status: %v", err)
+			}
+			if err != nil {
+				if !strings.Contains(log.String(), "::error") || !strings.Contains(summary, err.Error()) || !strings.Contains(summary, "Rendered At** | N/A") || !strings.Contains(summary, "File Count** | N/A") {
+					t.Errorf("failure log %s summary %s", log.String(), summary)
+				}
+			}
+			if rendered {
+				for _, want := range []string{"unknown config key unknown", "world_nether", "world_the_end"} {
+					if !strings.Contains(summary, want) || strings.Index(summary, want) > strings.Index(summary, "Server Configuration") {
+						t.Errorf("missing notice %q in %s", want, summary)
+					}
+				}
+			}
+			if tc == "success" {
+				content, err := os.ReadFile(filepath.Join(dir, "web/assets/index-test.js"))
+				if err != nil || string(content) != ".prbm.gz /textures.json.gz" || strings.Contains(summary, "File Count** | N/A") || !strings.Contains(summary, "BlueMap CLI Duration** | 1s") {
+					t.Errorf("web output %s, %v summary %s", content, err, summary)
+				}
+			}
+		})
+	}
+}
