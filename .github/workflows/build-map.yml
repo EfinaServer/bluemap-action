@@ -19,7 +19,7 @@ on:
         type: string
         default: "."
       bluemap-action-version:
-        description: "bluemap-action release tag to use (e.g. v1.0.0). Defaults to latest."
+        description: "bluemap-action release tag (e.g. v1.4.0 or v1.5.0-rc.1). Defaults to latest."
         required: false
         type: string
         default: "latest"
@@ -141,6 +141,17 @@ jobs:
     runs-on: ${{ needs.check-cache.outputs.runner }}
     timeout-minutes: 360
     steps:
+      - name: Check Netlify configuration
+        if: inputs.deploy-to-netlify
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ inputs.netlify-site-id }}
+        run: |
+          if [[ -z "$NETLIFY_SITE_ID" || -z "$NETLIFY_AUTH_TOKEN" ]]; then
+            echo "::error::Deployment requires both netlify-site-id and NETLIFY_AUTH_TOKEN."
+            exit 1
+          fi
+
       - name: Checkout caller repository
         uses: actions/checkout@v7
         with:
@@ -154,22 +165,40 @@ jobs:
 
       - name: Download bluemap-action
         env:
+          VERSION: ${{ inputs.bluemap-action-version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ inputs.bluemap-action-version }}" = "latest" ]; then
-            echo "Downloading latest release..."
-            gh release download --repo EfinaServer/bluemap-action \
-              --pattern "bluemap-action-linux-amd64" \
-              --dir /usr/local/bin
-          else
-            echo "Downloading ${{ inputs.bluemap-action-version }}..."
-            gh release download "${{ inputs.bluemap-action-version }}" \
-              --repo EfinaServer/bluemap-action \
-              --pattern "bluemap-action-linux-amd64" \
-              --dir /usr/local/bin
+          set -euo pipefail
+          repo=EfinaServer/bluemap-action
+          bin=bluemap-action-linux-amd64
+          dir="$(mktemp -d "$RUNNER_TEMP/bluemap.XXXXXXXX")"
+          cd "$dir"
+
+          tag="$VERSION"
+          if [[ "$tag" == latest ]]; then
+            tag="$(gh release view --repo "$repo" --json tagName --jq .tagName)"
           fi
-          chmod +x /usr/local/bin/bluemap-action-linux-amd64
-          mv /usr/local/bin/bluemap-action-linux-amd64 /usr/local/bin/bluemap-action
+          number='(0|[1-9][0-9]*)'
+          id="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          pattern="^v$number\.$number\.$number(-$id(\.$id)*)?$"
+          if [[ ! "$tag" =~ $pattern ]]; then
+            echo "::error::Expected a release tag like v1.4.0 or v1.5.0-rc.1."
+            exit 1
+          fi
+          gh release download "$tag" --repo "$repo" -p "$bin" -p checksums.txt
+
+          checksum="$(awk -v bin="$bin" '$NF == bin' checksums.txt)"
+          if [[ ! "$checksum" =~ ^[a-fA-F0-9]{64}"  $bin"$ ]]; then
+            echo "::error::Expected exactly one valid SHA-256 entry for $bin in checksums.txt."
+            exit 1
+          fi
+          if ! printf '%s\n' "$checksum" | sha256sum -c -; then
+            echo "::error::SHA-256 verification failed for $bin."
+            exit 1
+          fi
+          install -m 0755 "$bin" "$dir/bluemap-action"
+          printf '%s\n' "$dir" >> "$GITHUB_PATH"
+          echo "Using release $tag"
 
       - name: Check requested CLI flags
         if: needs.check-cache.outputs.force == 'true'
@@ -218,6 +247,10 @@ jobs:
           fi
           bluemap-action "${args[@]}"
 
+      - name: Install Netlify CLI
+        if: inputs.deploy-to-netlify
+        run: npm install --prefix "$RUNNER_TEMP/netlify" netlify-cli@27
+
       - name: Deploy to Netlify
         if: inputs.deploy-to-netlify
         working-directory: ${{ inputs.server-directory }}/web
@@ -225,7 +258,7 @@ jobs:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
           NETLIFY_SITE_ID: ${{ inputs.netlify-site-id }}
         run: >-
-          npx netlify-cli deploy
+          "$RUNNER_TEMP/netlify/node_modules/.bin/netlify" deploy
           --prod
           --no-build
           --dir '.'
