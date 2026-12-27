@@ -278,7 +278,11 @@ func main() {
 	// Step 3: Download BlueMap CLI.
 	fmt.Println()
 	fmt.Printf("📦  BlueMap CLI v%s\n", srv.Config.BlueMapVersion)
-	jarPath, err := bluemap.EnsureCLI(srv.Dir, srv.Config.BlueMapVersion)
+	artifact := bluemap.Artifact{Version: srv.Config.BlueMapVersion}
+	if artifact.SHA256 == "" {
+		notices.Warning("BlueMap CLI", "No SHA-256 digest available; skipping jar verification")
+	}
+	jarPath, err := bluemap.EnsureCLI(ctx, srv.Dir, artifact)
 	if err != nil {
 		log.Fatalf("💥  error downloading BlueMap CLI: %v", err)
 	}
