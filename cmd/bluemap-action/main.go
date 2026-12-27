@@ -16,6 +16,7 @@ import (
 	"github.com/EfinaServer/bluemap-action/internal/analyzer"
 	"github.com/EfinaServer/bluemap-action/internal/assets"
 	"github.com/EfinaServer/bluemap-action/internal/bluemap"
+	"github.com/EfinaServer/bluemap-action/internal/compat"
 	"github.com/EfinaServer/bluemap-action/internal/config"
 	"github.com/EfinaServer/bluemap-action/internal/extractor"
 	"github.com/EfinaServer/bluemap-action/internal/lang"
@@ -54,6 +55,7 @@ type runOptions struct {
 	summaryPath string
 	ci          bool
 	notices     *notice.Collector
+	ensureCLI   func(context.Context, string, bluemap.Artifact) (string, error)
 	render      func(context.Context, string, bluemap.RenderOptions) (time.Duration, []string, error)
 }
 
@@ -84,6 +86,7 @@ func main() {
 		ci:          os.Getenv("CI") == "true",
 		notices:     notice.New(os.Stdout, os.Stderr, os.Getenv("GITHUB_ACTIONS") == "true"),
 		render:      bluemap.Render,
+		ensureCLI:   bluemap.EnsureCLI,
 	}
 	if err != nil {
 		finish(opts, &buildSummary{toolVersion: getVersion()}, err)
@@ -160,6 +163,17 @@ func run(ctx context.Context, opts runOptions) (err error) {
 
 	sum.config = srv.Config
 	sum.projectName = projectName
+	checksOff := srv.Config.ResolveVersionCheck() == config.VersionCheckOff
+	if checksOff {
+		notices.Warning("Version check", "Version checks are disabled (version_check = \"off\"); incompatible versions can delete map tiles")
+	}
+	var checker compat.Checker
+	if err := checker.Check(ctx, srv.Config.BlueMapVersion, srv.Config.MinecraftVersion); err != nil {
+		if !checksOff {
+			return err
+		}
+		notices.Warning("BlueMap compatibility", err.Error())
+	}
 	if len(opts.forceMaps) > 0 {
 		ids, err := mapcheck.ListIDs(srv.Dir)
 		if err != nil {
@@ -222,19 +236,31 @@ func run(ctx context.Context, opts runOptions) (err error) {
 	fmt.Printf("⏱   Download + extraction took %s\n", fmtDuration(downloadDur))
 
 	// Step 2: Analyze extracted world sizes.
+	if err := checkWorldVersions(srv.Config, extracted.Worlds, notices); err != nil {
+		return err
+	}
 	fmt.Println()
 	worldTotal, worldRows := analyzer.PrintWorldAnalysis(srv.Config.ServerType, srv.Dir, worlds)
 	sum.worldRows = worldRows
 	sum.worldTotal = &worldTotal
+	if suggested := suggestLayout(srv.Config, extracted.RegionDirs); suggested != "" {
+		notices.Warning("World layout", fmt.Sprintf("Backup region directories do not match server_type = %q. Set server_type = %q in config.toml", srv.Config.ServerType, suggested))
+	}
 
 	// Step 3: Download BlueMap CLI.
 	fmt.Println()
 	fmt.Printf("📦  BlueMap CLI v%s\n", srv.Config.BlueMapVersion)
-	artifact := bluemap.Artifact{Version: srv.Config.BlueMapVersion}
+	// Resolve can still return verified metadata if only the release notes failed to parse.
+	release, lookupErr := checker.Resolve(ctx, srv.Config.BlueMapVersion)
+	artifact := bluemap.Artifact{Version: srv.Config.BlueMapVersion, AssetName: release.AssetName, SHA256: release.SHA256}
 	if artifact.SHA256 == "" {
-		notices.Warning("BlueMap CLI", "No SHA-256 digest available; skipping jar verification")
+		message := "No SHA-256 digest available; skipping jar verification"
+		if lookupErr != nil {
+			message += ": " + lookupErr.Error()
+		}
+		notices.Warning("BlueMap CLI", message)
 	}
-	jarPath, err := bluemap.EnsureCLI(ctx, srv.Dir, artifact)
+	jarPath, err := opts.ensureCLI(ctx, srv.Dir, artifact)
 	if err != nil {
 		return fmt.Errorf("💥  error downloading BlueMap CLI: %w", err)
 	}

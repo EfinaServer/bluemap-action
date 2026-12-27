@@ -50,10 +50,11 @@ unknown = "warn"
 			if tc == "no primary" {
 				name = "world_nether/level.dat"
 			}
-			if err := tw.WriteHeader(&tar.Header{Name: name, Size: 1}); err != nil {
+			level := levelData(t, "1.21.11")
+			if err := tw.WriteHeader(&tar.Header{Name: name, Size: int64(len(level))}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := tw.Write([]byte("x")); err != nil {
+			if _, err := tw.Write(level); err != nil {
 				t.Fatal(err)
 			}
 			if err := tw.Close(); err != nil {
@@ -85,6 +86,12 @@ unknown = "warn"
 			defer panel.Close()
 			var log bytes.Buffer
 			opts := runOptions{
+				ensureCLI: func(_ context.Context, server string, a bluemap.Artifact) (string, error) {
+					if a.Version != "5.31" || a.AssetName != "bluemap-5.31-cli.jar" || len(a.SHA256) != 64 {
+						t.Fatalf("artifact: %+v", a)
+					}
+					return filepath.Join(server, bluemap.CLIJarName(a.Version)), nil
+				},
 				serverDir:   dir,
 				panelURL:    panel.URL,
 				apiKey:      "test",
@@ -184,6 +191,12 @@ func TestForceGuards(t *testing.T) {
 		t.Fatalf("map: %v", err)
 	}
 	opts.force = false
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("server_id='demo'\nserver_type='plugin'\nworld_name='world'\nmc_version='26.4'\nbluemap_version='5.29'"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "minimum BlueMap: 5.30") {
+		t.Fatalf("compat: %v", err)
+	}
 	opts.apiKey = ""
 	opts.notices = notice.New(io.Discard, io.Discard, false)
 	_ = run(t.Context(), opts)
