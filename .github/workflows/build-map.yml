@@ -73,6 +73,7 @@ jobs:
     outputs:
       runner: ${{ steps.select-runner.outputs.runner }}
       force: ${{ steps.select-runner.outputs.force }}
+      cached: ${{ steps.cache-check.outputs.cache-matched-key != '' }}
       cache-label: ${{ steps.cache-label.outputs.label }}
     steps:
       - name: Compute cache label
@@ -228,6 +229,10 @@ jobs:
           key: bluemap-maps-${{ needs.check-cache.outputs.cache-label }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bluemap-maps-${{ needs.check-cache.outputs.cache-label }}-
+          fail-on-cache-miss: ${{ needs.check-cache.outputs.cached == 'true' }}
+
+      - name: Show disk and memory before build
+        run: df -h || true; free -h || true
 
       - name: Build map
         env:
@@ -263,3 +268,7 @@ jobs:
           --no-build
           --dir '.'
           --message "Deploy from GitHub Actions at $(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M:%S %Z')"
+
+      - name: Show disk and memory at job end
+        if: always()
+        run: df -h || true; free -h || true

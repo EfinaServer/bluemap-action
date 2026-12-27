@@ -64,6 +64,9 @@ jobs:
           echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "Cache label: $label"
 
+      - name: Show disk and memory before cache restore
+        run: df -h || true; free -h || true
+
       - name: Restore web/maps cache
         id: restore
         uses: actions/cache/restore@v6
@@ -72,6 +75,10 @@ jobs:
           key: bluemap-maps-${{ steps.cache-label.outputs.label }}-refresh-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bluemap-maps-${{ steps.cache-label.outputs.label }}-
+
+      - name: Show disk and memory after cache restore
+        if: always()
+        run: df -h || true; free -h || true
 
       - name: Check restored cache
         id: check
