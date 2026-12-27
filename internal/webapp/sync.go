@@ -53,11 +53,15 @@ func Sync(o Options) (Result, error) {
 		return result, err
 	}
 	old, template := string(data), string(files["index.html"])
-	if err == nil && o.Title == nil && o.Description == nil {
+	var previousAssets []string
+	if err == nil {
 		id := fingerprint(old)
-		if !stockPages[id] && id != fingerprint(template) {
+		if stockPages[id] || id == fingerprint(template) {
+			previousAssets = references(old)
+		} else if o.Title == nil && o.Description == nil {
 			result.Reason = "web/index.html contains custom changes"
-			result.Warnings = append(result.Warnings, result.Reason+"; move your title and description to [web] in config.toml to enable sync")
+			result.Warnings = append(result.Warnings, result.Reason+". Move your title and description to [web] in config.toml to enable sync. "+
+				"Other home page customizations will be replaced. Use scripts and styles in webapp.conf for custom JavaScript and CSS.")
 			return result, nil
 		}
 	}
@@ -67,14 +71,14 @@ func Sync(o Options) (Result, error) {
 		}
 	}
 	files["index.html"] = []byte(brand(template, old, o))
-	if err := install(root, files, old); err != nil {
+	if err := install(root, files, previousAssets); err != nil {
 		return result, fmt.Errorf("installing webapp: %w", err)
 	}
 	result.Synced = true
 	return result, nil
 }
 
-func install(root *os.Root, files map[string][]byte, old string) error {
+func install(root *os.Root, files map[string][]byte, previousAssets []string) error {
 	// Preflight every destination, including files that would be removed.
 	var updates []string
 	for name := range files {
@@ -90,7 +94,10 @@ func install(root *os.Root, files map[string][]byte, old string) error {
 		}
 	}
 	stale := make(map[string]bool)
-	for _, name := range references(old) {
+	for _, name := range previousAssets {
+		if !stockReference.MatchString(name) {
+			continue
+		}
 		if _, ok := files[name]; ok {
 			continue
 		}

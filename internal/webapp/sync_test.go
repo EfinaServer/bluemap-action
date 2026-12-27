@@ -140,6 +140,11 @@ func TestSyncBranding(t *testing.T) {
 	if err != nil || r.Synced || r.Reason == "" || !strings.Contains(strings.Join(r.Warnings, " "), "[web]") {
 		t.Fatalf("Sync = %+v, %v", r, err)
 	}
+	for _, text := range []string{"customizations will be replaced", "webapp.conf", "scripts", "styles"} {
+		if !strings.Contains(strings.Join(r.Warnings, " "), text) {
+			t.Errorf("warning lacks %q: %v", text, r.Warnings)
+		}
+	}
 	check(t, o.ServerDir, "index.html", custom)
 	check(t, o.ServerDir, "assets/index-New_1234.js", "custom")
 
@@ -155,6 +160,69 @@ func TestSyncBranding(t *testing.T) {
 	o.Title, o.Description = nil, &description
 	syncOK(t, o)
 	check(t, o.ServerDir, "index.html", strings.NewReplacer(`"Mine"`, `""`, `"share"`, `""`).Replace(want))
+}
+
+func TestSyncPreservesAssetsFromCustomHomePage(t *testing.T) {
+	o := setup(t)
+	title := "New title"
+	o.Title = &title
+	old := strings.ReplaceAll(page, "New_1234", "Old12345") +
+		`<link rel="stylesheet" href="./assets/custom-override.css">
+<script src="./assets/site-settings.js"></script>
+<link rel="icon" href="./assets/logo-original.png">
+<script src="./assets/index-Custom01.js"></script>`
+	write(t, o.ServerDir, "web/index.html", old)
+	assets := []string{"assets/custom-override.css", "assets/site-settings.js", "assets/logo-original.png",
+		"assets/index-Custom01.js", "assets/index-Custom01.js.map", "assets/index-Old12345.js"}
+	for _, name := range assets {
+		write(t, o.ServerDir, "web/"+name, "keep")
+	}
+	syncOK(t, o)
+	for _, name := range assets {
+		check(t, o.ServerDir, name, "keep")
+	}
+}
+
+func TestSyncRemovesOnlyStockAssetPrefixes(t *testing.T) {
+	const oldName, newName = "assets/custom-Old12345.js", "assets/custom-New_1234.js"
+	template := strings.ReplaceAll(page, "assets/index-New_1234.js", newName)
+	o := setup(t)
+	data := archive(t, entry{"index.html", template, 0644}, entry{newName, "bundle", 0644},
+		entry{"assets/index-Css12345.css", "styles", 0644})
+	write(t, o.ServerDir, "cli.jar", archive(t, entry{webArchive, data, 0644}))
+	write(t, o.ServerDir, "web/index.html", strings.ReplaceAll(template, newName, oldName))
+	write(t, o.ServerDir, "web/"+oldName, "keep")
+	syncOK(t, o)
+	check(t, o.ServerDir, oldName, "keep")
+}
+
+// Each fixture is the unmodified index.html from one official CLI
+// webapp.zip, covering the three layouts recognized by Sync.
+func TestSyncOfficialStockPages(t *testing.T) {
+	for _, version := range []string{"5.0", "5.8", "5.16"} {
+		t.Run(version, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", "v"+version, "index.html"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := setup(t)
+			write(t, o.ServerDir, "web/index.html", string(data))
+			var stale []string
+			for _, name := range references(string(data)) {
+				stale = append(stale, name)
+				write(t, o.ServerDir, "web/"+name, "old")
+				if strings.HasSuffix(name, ".js") {
+					stale = append(stale, name+".map")
+					write(t, o.ServerDir, "web/"+name+".map", "old source map")
+				}
+			}
+			syncOK(t, o)
+			check(t, o.ServerDir, "assets/index-New_1234.js", "bundle")
+			for _, name := range stale {
+				missing(t, o.ServerDir, name)
+			}
+		})
+	}
 }
 
 func TestSyncConfig(t *testing.T) {

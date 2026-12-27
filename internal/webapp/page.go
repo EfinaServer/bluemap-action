@@ -19,8 +19,9 @@ var (
 	descriptions = []*regexp.Regexp{meta("description"), meta("og:description")}
 	version      = meta("version")
 	// Vite uses an eight-character URL-safe hash, including in source maps.
-	hashed    = regexp.MustCompile(`-[\w-]{8}\.\w+(?:\.map)?$`)
-	reference = regexp.MustCompile(`(<(?:script|link)\s+(?:[^>]*\s)?(?:src|href)=["'](?:\.?/)?(assets/[\w.-]+-))([\w-]{8})(\.\w+)(["'])`)
+	hashed         = regexp.MustCompile(`-[\w-]{8}\.\w+(?:\.map)?$`)
+	reference      = regexp.MustCompile(`(<(?:script|link)\s+(?:[^>]*\s)?(?:src|href)=["'](?:\.?/)?(assets/[\w.-]+-))([\w-]{8})(\.\w+)(["'])`)
+	stockReference = regexp.MustCompile(`^assets/(?:index-[\w-]{8}\.(?:js|css)|favicon-[\w-]{8}\.png|manifest-[\w-]{8}\.webmanifest)$`)
 )
 
 // SHA-256 of normalized index.html from the official CLI webapp archives.
