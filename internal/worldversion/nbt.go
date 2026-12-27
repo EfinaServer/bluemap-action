@@ -22,8 +22,9 @@ const (
 	tagIntArray
 	tagLongArray
 
-	maxDepth    = 128
-	maxElements = 1000000
+	maxDepth = 128
+	// Even byte array elements count, each occupying at least one byte.
+	maxElements = maxUncompressed
 	maxString   = 32767
 )
 

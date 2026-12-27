@@ -135,10 +135,18 @@ func TestMalformedLevel(t *testing.T) {
 	}
 }
 
+func TestLargeModArray(t *testing.T) {
+	want := Level{"26.4", 5136, false}
+	extra := tag(7, "mod", integer(2<<20)+strings.Repeat("x", 2<<20))
+	if got, err := readFixture(t, compress(t, root(extra+levelData(want)))); err != nil || got != want {
+		t.Fatalf("large mod array: %+v, %v", got, err)
+	}
+}
+
 func TestLevelLimits(t *testing.T) {
 	for _, extra := range []string{
 		strings.Repeat("\x0a\x00\x00", 130),
-		tag(9, "list", "\x01"+integer(1000001)),
+		tag(9, "list", "\x01"+integer(maxElements+1)),
 		tag(12, "array", integer(2147483647)),
 		tag(8, "large", nbtString(strings.Repeat("x", 65535))),
 	} {
