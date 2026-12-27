@@ -128,11 +128,8 @@ func (m *Map) checkRegions(in Input, absolute bool) (Status, string) {
 	}
 	message := fmt.Sprintf("%s: no non-empty region files for %q in %q.", m.File, m.Dimension, filepath.Join(folder, "region"))
 	if !absolute {
-		if hint := m.directEvidence(in, folder); hint != "" {
+		if hint := m.backupHint(in, folder, related); hint != "" {
 			return Broken, message + " " + hint + " " + keepTiles
-		}
-		if related.root != "" {
-			return Broken, message + " " + suggestion(in, related.dir, related.root, m.Dimension) + " " + keepTiles
 		}
 	}
 	exists, err := isDir(root)
@@ -178,7 +175,30 @@ func backupDimension(root, dir string) string {
 	return ""
 }
 
-func (m Map) directEvidence(in Input, folder string) string {
+// ExplainEmpty uses the source resolved by BlueMap for configurations the
+// preflight could not interpret. Do not read files on the log reader.
+func (m Map) ExplainEmpty(in Input, world, dimension string) (broken bool, message string) {
+	switch m.Status {
+	case Renderable:
+		return false, fmt.Sprintf("%s: BlueMap found no regions for map %q despite existing region files. Check the render mask.", m.File, m.ID)
+	case Unknown:
+		m.World, m.Dimension = filepath.Clean(world), dimension
+		message = fmt.Sprintf("%s: map %q was not updated because BlueMap found no regions in %q for %q.", m.File, m.ID, world, dimension)
+		if !filepath.IsAbs(world) {
+			ns, key, _ := strings.Cut(dimension, ":")
+			related, _, _ := m.alternateRoots(in, ns, key)
+			if hint := m.backupHint(in, "", related); hint != "" {
+				return true, message + " " + hint + " " + keepTiles
+			}
+		}
+		return false, message
+	default:
+		// Empty maps were already reported by the preflight.
+		return false, ""
+	}
+}
+
+func (m Map) backupHint(in Input, folder string, related alternateRoot) string {
 	world := filepath.ToSlash(m.World)
 	// A directly named but unextracted world is a problem even if the
 	// backup only has regions for another dimension of that world.
@@ -198,11 +218,14 @@ func (m Map) directEvidence(in Input, folder string) string {
 			return suggestion(in, dir, world, dim)
 		}
 		legacy, ok := legacyDirs[dim]
-		if ok && dir.Path == path.Join(world, legacy) && filepath.Join(in.ServerDir, dir.Path) != folder {
+		if folder != "" && ok && dir.Path == path.Join(world, legacy) && filepath.Join(in.ServerDir, dir.Path) != folder {
 			if exists, _ := isDir(folder); exists {
 				return suggestion(in, dir, world, dim) + " The empty dimensions directory shadows the legacy region files."
 			}
 		}
+	}
+	if hint == "" && related.root != "" {
+		hint = suggestion(in, related.dir, related.root, m.Dimension)
 	}
 	return hint
 }

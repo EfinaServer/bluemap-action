@@ -54,17 +54,11 @@ func Render(ctx context.Context, jarPath string, opts RenderOptions) (time.Durat
 	start := time.Now()
 	err := cmd.Run()
 	elapsed := time.Since(start)
-	out.finish()
-	stderr.finish()
-	warnings, problem := m.result()
+	out.flush()
+	stderr.flush()
+	warnings, problem := m.result(ctx.Err(), err)
 	if problem != nil {
 		return elapsed, warnings, problem
-	}
-	if ctx.Err() != nil {
-		return elapsed, warnings, ctx.Err()
-	}
-	if err != nil {
-		return elapsed, warnings, fmt.Errorf("BlueMap render failed: %w", err)
 	}
 	fmt.Printf("\n  ✔  BlueMap render completed in %s\n", elapsed.Round(time.Second))
 	return elapsed, warnings, nil

@@ -216,10 +216,12 @@ func TestBackupEvidence(t *testing.T) {
 			region(t, &in, tc.data, tc.extracted)
 			r := check(t, in)
 			m := r.Maps[0]
-			broken, msg := ExplainEmpty(in, "test_map")
-			if m.Status != tc.want || broken != (tc.want == Broken) || msg != m.Message ||
+			unknown := Map{ID: m.ID, File: m.File, Status: Unknown}
+			broken, explanation := unknown.ExplainEmpty(in, m.World, m.Dimension)
+			msg := m.Message
+			if m.Status != tc.want || broken != (tc.want == Broken) || !strings.Contains(explanation, "not updated") ||
 				!strings.Contains(msg, "test-map.conf") || !strings.Contains(msg, tc.world+"/dimensions/") {
-				t.Fatalf("got %+v, ExplainEmpty = %v %q", r, broken, msg)
+				t.Fatalf("got %+v, ExplainEmpty = %v %q", r, broken, explanation)
 			}
 			if !strings.Contains(msg, tc.hint) {
 				t.Errorf("missing %q in %q", tc.hint, msg)
@@ -229,8 +231,8 @@ func TestBackupEvidence(t *testing.T) {
 					t.Fatalf("errors: %+v", r)
 				}
 				for _, s := range []string{tc.hint, tc.data, "remove", "world", "tiles"} {
-					if !strings.Contains(msg, s) {
-						t.Errorf("missing %q in %q", s, msg)
+					if !strings.Contains(msg, s) || !strings.Contains(explanation, s) {
+						t.Errorf("missing %q in %q or %q", s, msg, explanation)
 					}
 				}
 			} else if len(r.Warnings) != 1 || len(r.Errors) != 0 {
@@ -340,7 +342,7 @@ func TestRegionSelection(t *testing.T) {
 	if m := check(t, in).Maps[0]; m.Status != Renderable {
 		t.Fatal(m)
 	}
-	if broken, msg := ExplainEmpty(in, "nether"); broken || msg == "" {
+	if broken, msg := check(t, in).Maps[0].ExplainEmpty(in, "world", nether); broken || msg == "" {
 		t.Fatalf("masked render: %v %q", broken, msg)
 	}
 }
@@ -361,10 +363,8 @@ func TestAbsoluteAndUncertain(t *testing.T) {
 	if m := check(t, in).Maps[0]; m.Status != Unknown {
 		t.Fatal(m)
 	}
-	for _, id := range []string{"test", "missing"} {
-		if broken, msg := ExplainEmpty(in, id); broken || msg == "" {
-			t.Fatalf("%s: %v %q", id, broken, msg)
-		}
+	if broken, msg := check(t, in).Maps[0].ExplainEmpty(in, root, overworld); broken || !strings.Contains(msg, "not updated") {
+		t.Fatalf("absolute path: %v %q", broken, msg)
 	}
 }
 

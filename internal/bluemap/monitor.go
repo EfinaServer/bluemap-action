@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/EfinaServer/bluemap-action/internal/mapcheck"
 )
@@ -20,82 +19,46 @@ const maxLine = 64 << 10
 var (
 	ansi          = regexp.MustCompile(`\x1b\[[0-9;:]*m`)
 	startUpdating = regexp.MustCompile(`^Start updating ([0-9]+) maps\b`)
-	noRegions     = regexp.MustCompile(`^No regions found in world .+, update-task for map '(\w+)'`)
+	noRegions     = regexp.MustCompile(`^No regions found in world '(.+)#([^']+)', update-task for map '(\w+)'`)
 )
 
 // os/exec drains the two streams concurrently. Each has its own partial
 // line, but the load count and diagnostics belong to the whole render.
 type monitor struct {
 	mu         sync.Mutex
-	opts       RenderOptions
+	input      mapcheck.Input
+	maps       map[string]mapcheck.Map
 	cancel     context.CancelFunc
 	static     int
 	expected   int
 	recognized bool
-	seen       map[string]bool
-	empty      chan mapcheck.Map
-	checked    chan emptyResult
-	details    strings.Builder
+	details    bytes.Buffer
 	warnings   []string
 	failure    string
 }
 
 func newMonitor(opts RenderOptions, cancel context.CancelFunc) *monitor {
-	m := &monitor{opts: opts, cancel: cancel, seen: make(map[string]bool),
-		empty: make(chan mapcheck.Map, len(opts.Maps)), checked: make(chan emptyResult, 1)}
+	m := &monitor{input: opts.Input, cancel: cancel, maps: make(map[string]mapcheck.Map)}
 	for _, checked := range opts.Maps {
+		m.maps[checked.ID] = checked
 		if !checked.MissingRoot {
 			m.expected++
 		}
 	}
-	go m.checkEmpty()
 	return m
 }
 
 type logStream struct {
 	m                 *monitor
+	dst               io.Writer
 	line              []byte
 	overflow, warning bool
-	outputMu          sync.Mutex
-	pending           []byte
-	ready             chan struct{}
-	done              chan error
-	dropped           bool
 }
 
-// Drain Java even if a terminal stops reading. Bound the backlog by bytes,
-// so bursts of short writes don't overflow a queue of individual lines.
-func (m *monitor) stream(dst io.Writer) *logStream {
-	s := &logStream{m: m, ready: make(chan struct{}, 1), done: make(chan error, 1)}
-	go func() {
-		for range s.ready {
-			s.outputMu.Lock()
-			chunk := s.pending
-			s.pending = nil
-			s.outputMu.Unlock()
-			if _, err := dst.Write(chunk); err != nil {
-				s.done <- err
-				return
-			}
-		}
-		s.done <- nil
-	}()
-	return s
-}
+func (m *monitor) stream(dst io.Writer) *logStream { return &logStream{m: m, dst: dst} }
 
 func (s *logStream) Write(p []byte) (int, error) {
-	n := len(p)
-	s.outputMu.Lock()
-	if len(s.pending)+n > 4<<20 {
-		s.dropped = true
-	} else {
-		s.pending = append(s.pending, p...)
-		select {
-		case s.ready <- struct{}{}:
-		default:
-		}
-	}
-	s.outputMu.Unlock()
+	n, err := s.dst.Write(p)
 	for len(p) > 0 {
 		i := bytes.IndexAny(p, "\r\n")
 		if i < 0 {
@@ -113,21 +76,7 @@ func (s *logStream) Write(p []byte) (int, error) {
 		s.flush()
 		p = p[i+1:]
 	}
-	return n, nil
-}
-
-func (s *logStream) finish() {
-	s.flush()
-	close(s.ready)
-	select {
-	case err := <-s.done:
-		s.dropped = s.dropped || err != nil
-	case <-time.After(time.Second):
-		s.dropped = true
-	}
-	if s.dropped {
-		s.m.warnings = append(s.m.warnings, "Could not forward all BlueMap output to the terminal")
-	}
+	return n, err
 }
 
 func (s *logStream) flush() {
@@ -136,7 +85,7 @@ func (s *logStream) flush() {
 		msg := line
 		if strings.HasPrefix(line, "[") {
 			if prefix, rest, ok := strings.Cut(line, "]"); ok {
-				s.warning = strings.HasSuffix(prefix, " WARNING") || strings.HasSuffix(prefix, " WARN")
+				s.warning = strings.HasSuffix(prefix, " WARNING") || strings.HasSuffix(prefix, " WARN") || strings.HasSuffix(prefix, " ERROR")
 				msg = strings.TrimSpace(rest)
 			}
 		}
@@ -149,9 +98,16 @@ func (s *logStream) flush() {
 func (m *monitor) observe(msg, line string, warning bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if warning && line != "" && m.details.Len() < maxLine {
+	if warning && line != "" {
 		m.details.WriteByte('\n')
 		m.details.WriteString(line)
+		if excess := m.details.Len() - maxLine; excess > 0 {
+			m.details.Next(excess)
+			// Keep complete lines, including the newline before the first one.
+			if i := bytes.IndexByte(m.details.Bytes(), '\n'); i > 0 {
+				m.details.Next(i)
+			}
+		}
 	}
 	if m.failure != "" {
 		return
@@ -175,56 +131,34 @@ func (m *monitor) observe(msg, line string, warning bool) {
 			m.cancel()
 		}
 	case strings.HasPrefix(msg, "No regions found in world "):
-		if match := noRegions.FindStringSubmatch(msg); match != nil {
-			id := match[1]
-			if !m.seen[id] {
-				for _, checked := range m.opts.Maps {
-					if checked.ID == id {
-						m.seen[id] = true
-						m.empty <- checked
-						break
-					}
-				}
-			}
+		match := noRegions.FindStringSubmatch(msg)
+		if match == nil {
+			return
 		}
-	}
-}
-
-type emptyResult struct {
-	warnings []string
-	failure  string
-}
-
-// Keep filesystem reads off the pipe readers. The queue can hold one
-// report for every checked map and repeated reports are filtered above.
-func (m *monitor) checkEmpty() {
-	var result emptyResult
-	for checked := range m.empty {
-		broken, message := mapcheck.ExplainEmpty(m.opts.Input, checked.ID)
+		checked, ok := m.maps[match[3]]
+		if !ok {
+			return
+		}
+		delete(m.maps, checked.ID)
+		broken, message := checked.ExplainEmpty(m.input, match[1], match[2])
 		if broken {
-			result.failure = message
+			m.failure = message
 			m.cancel()
-			break
-		} else if checked.Status != mapcheck.Empty && checked.Status != mapcheck.Unknown {
-			result.warnings = append(result.warnings, message)
+		} else if message != "" {
+			m.warnings = append(m.warnings, message)
 		}
 	}
-	m.checked <- result
 }
 
-func (m *monitor) result() ([]string, error) {
-	close(m.empty)
-	select {
-	case result := <-m.checked:
-		m.warnings = append(m.warnings, result.warnings...)
-		if m.failure == "" {
-			m.failure = result.failure
-		}
-	case <-time.After(10 * time.Second):
-		m.warnings = append(m.warnings, "Timed out checking maps with no regions")
-	}
+func (m *monitor) result(ctxErr, runErr error) ([]string, error) {
 	if m.failure != "" {
 		return m.warnings, errors.New(m.failure + m.details.String())
+	}
+	if ctxErr != nil {
+		return m.warnings, ctxErr
+	}
+	if runErr != nil {
+		return m.warnings, fmt.Errorf("BlueMap render failed: %w%s", runErr, m.details.String())
 	}
 	if !m.recognized {
 		m.warnings = append(m.warnings, "Unrecognized BlueMap output: could not verify the number of maps loaded")

@@ -165,18 +165,3 @@ func (m *Map) inspect(in Input, data []byte) (Status, string) {
 	m.World, m.Dimension = resolve(cfg)
 	return m.checkRegions(in, filepath.IsAbs(cfg.world))
 }
-
-// ExplainEmpty applies the same checks when BlueMap skips a map at render
-// time. A render mask can exclude even a map with valid region files.
-func ExplainEmpty(in Input, mapID string) (broken bool, message string) {
-	in.OnlyMaps = []string{mapID}
-	r, err := Check(in)
-	if err != nil {
-		return false, fmt.Sprintf("BlueMap found no regions for map %q. Cannot verify its source: %v", mapID, err)
-	}
-	m := r.Maps[0]
-	if m.Status == Renderable {
-		return false, fmt.Sprintf("%s: BlueMap found no regions for map %q despite existing region files. Check the render mask.", m.File, mapID)
-	}
-	return m.Status == Broken, m.Message
-}

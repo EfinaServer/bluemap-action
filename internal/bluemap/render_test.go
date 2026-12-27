@@ -60,8 +60,8 @@ func TestRenderOutput(t *testing.T) {
 					t.Fatal(n, err)
 				}
 			}
-			w.finish()
-			warnings, err := m.result()
+			w.flush()
+			warnings, err := m.result(nil, nil)
 			if dst.String() != tc.log || (ctx.Err() != nil) != tc.fail || (err != nil) != tc.fail || (len(warnings) > 0) != tc.warn {
 				t.Fatalf("output matches=%v cancelled=%v err=%v warnings=%v", dst.String() == tc.log, ctx.Err(), err, warnings)
 			}
@@ -77,16 +77,10 @@ func TestNoRegions(t *testing.T) {
 		status       mapcheck.Status
 		broken, warn bool
 	}{
-		{mapcheck.Empty, false, false}, {mapcheck.Unknown, false, false}, {mapcheck.Renderable, false, true}, {mapcheck.Renderable, true, false},
+		{mapcheck.Empty, false, false}, {mapcheck.Unknown, false, true}, {mapcheck.Renderable, false, true}, {mapcheck.Unknown, true, false},
 	} {
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, "config/maps"), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "config/maps/end.conf"), []byte("world: \"world\"\ndimension: \"minecraft:the_end\""), 0644); err != nil {
-			t.Fatal(err)
-		}
-		o := RenderOptions{Input: mapcheck.Input{ServerDir: dir, WorldName: "world"}, Maps: []mapcheck.Map{{ID: "end", Status: tc.status}}}
+		o := RenderOptions{Input: mapcheck.Input{WorldName: "world", ServerType: "unified"}, Maps: []mapcheck.Map{{ID: "end", File: "end.conf", Status: tc.status}}}
+		o.Input.RegionDirs = []mapcheck.RegionDir{{Path: "creative_the_end/DIM1"}}
 		if tc.broken {
 			o.Input.RegionDirs = []mapcheck.RegionDir{{Path: "world_the_end/DIM1"}}
 		}
@@ -97,8 +91,11 @@ func TestNoRegions(t *testing.T) {
 		for range 2 {
 			io.WriteString(w, "[12:00:01 WARNING] No regions found in world 'world#minecraft:the_end', update-task for map 'end' will not be created.\n")
 		}
-		w.finish()
-		warnings, err := m.result()
+		w.flush()
+		warnings, err := m.result(nil, nil)
+		if tc.broken && (err == nil || !strings.Contains(err.Error(), "plugin")) || tc.status == mapcheck.Unknown && !tc.broken && !strings.Contains(strings.Join(warnings, ""), "not updated") {
+			t.Errorf("runtime source: %v %v", err, warnings)
+		}
 		if (err != nil) != tc.broken || (ctx.Err() != nil) != tc.broken || (len(warnings) == 1) != tc.warn || len(warnings) > 1 {
 			t.Errorf("%+v: %v, %v", tc, err, warnings)
 		}
@@ -133,7 +130,10 @@ func TestInterruptRender(t *testing.T) {
 				}
 			}()
 		}
-		_, _, err := Render(ctx, "test.jar", RenderOptions{Input: mapcheck.Input{ServerDir: dir}, Maps: []mapcheck.Map{{ID: "test"}}})
+		_, warnings, err := Render(ctx, "test.jar", RenderOptions{Input: mapcheck.Input{ServerDir: dir}, Maps: []mapcheck.Map{{ID: "test"}}})
+		if len(warnings) != 0 {
+			t.Errorf("unexpected warnings: %v", warnings)
+		}
 		cancel()
 		if external && !errors.Is(err, context.Canceled) || !external && (err == nil || !strings.Contains(err.Error(), "missing world")) {
 			t.Errorf("external=%v: %v", external, err)
@@ -150,41 +150,53 @@ func TestMissingRootExcludedFromExpectedMaps(t *testing.T) {
 	m := newMonitor(RenderOptions{Maps: []mapcheck.Map{{ID: "overworld"}, {ID: "nether", Status: mapcheck.Empty, MissingRoot: true}}}, cancel)
 	w := m.stream(io.Discard)
 	io.WriteString(w, "[12:00:01 INFO] Start updating 1 maps ...\n")
-	w.finish()
-	if warnings, err := m.result(); err != nil || len(warnings) != 0 || ctx.Err() != nil {
+	w.flush()
+	if warnings, err := m.result(nil, nil); err != nil || len(warnings) != 0 || ctx.Err() != nil {
 		t.Fatalf("%v, %v", err, warnings)
 	}
 }
 
-func TestMonitorDrainsWithStalledOutput(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	m := newMonitor(RenderOptions{Maps: []mapcheck.Map{{ID: "missing"}}}, cancel)
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
-	out, stderr := m.stream(writer), m.stream(io.Discard)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		block := bytes.Repeat([]byte("x"), 32<<10)
-		for range 300 {
-			out.Write(block)
-		}
-		io.WriteString(out, "\n[17:14:42 INFO] Start up")
-		io.WriteString(stderr, "[17:14:42 WARNING] could not load world\n")
-		io.WriteString(out, "dating 0 maps ...\n")
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stalled terminal blocked the monitor")
+func TestLosslessOutput(t *testing.T) {
+	var dst bytes.Buffer
+	m := newMonitor(RenderOptions{}, func() {})
+	w := m.stream(&dst)
+	data := bytes.Repeat([]byte("[12:00:00 INFO] Updating map with a very long display name...\n"), 130000)
+	n, err := w.Write(data)
+	w.flush()
+	m.result(nil, nil)
+	if n != len(data) || err != nil || !bytes.Equal(dst.Bytes(), data) {
+		t.Fatalf("forwarded %d of %d bytes: %v", dst.Len(), len(data), err)
 	}
-	reader.Close()
-	out.finish()
-	stderr.finish()
-	warnings, err := m.result()
-	if ctx.Err() == nil || len(warnings) != 1 || err == nil || !strings.Contains(err.Error(), "could not load world") {
-		t.Fatalf("cancelled=%v err=%v warnings=%v", ctx.Err(), err, warnings)
+}
+
+func TestRecentWarnings(t *testing.T) {
+	m := newMonitor(RenderOptions{Maps: []mapcheck.Map{{ID: "missing"}}}, func() {})
+	out, stderr := m.stream(io.Discard), m.stream(io.Discard)
+	io.WriteString(out, "[12:00:00 WARNING] oldest warning\n")
+	io.WriteString(out, strings.Repeat("[12:00:00 WARNING] "+strings.Repeat("x", 100)+"\n", 1000))
+	io.WriteString(out, "[12:00:00 INFO] Start up")
+	io.WriteString(stderr, "[12:00:00 WARNING] could not load world\n")
+	io.WriteString(out, "dating 0 maps ...\n")
+	out.flush()
+	stderr.flush()
+	_, err := m.result(nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "could not load world") || strings.Contains(err.Error(), "oldest warning") || m.details.Len() > maxLine {
+		t.Fatalf("missing recent warnings or exceeded limit: %d", m.details.Len())
+	}
+}
+
+func TestJavaFailureDetails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := "#!/bin/sh\necho '[12:00:00 WARNING] '\necho 'Failed to parse config/storages/file.conf'\necho '[12:00:00 ERROR] invalid config' >&2\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "java"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_, warnings, err := Render(t.Context(), "test.jar", RenderOptions{Input: mapcheck.Input{ServerDir: dir}})
+	if err == nil || !strings.Contains(err.Error(), "file.conf") || !strings.Contains(err.Error(), "invalid config") || len(warnings) != 0 {
+		t.Fatalf("err %v, warnings %v", err, warnings)
 	}
 }
