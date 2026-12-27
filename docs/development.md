@@ -1,154 +1,59 @@
-# Development
+# 開發與發版
 
-> **[English](en/development.md)**
+[English](en/development.md) · [架構](architecture.md) · [呼叫端範例](../README.md#快速開始)
 
-本文件說明如何從原始碼建置 bluemap-action、程式碼規範，以及 CI/CD 流程。
+## 本機建置與測試
 
-## 建置
-
-### 前置需求
-
-- **Go 1.24.7+**
-- **Java runtime** — 執行 BlueMap CLI（開發時測試用）
-
-### 從原始碼建置
+請使用 [go.mod](../go.mod) 指定的 Go 1.27.5 或更新版本。唯一的外部 Go 套件是 `github.com/BurntSushi/toml`。備妥工具鏈與相依套件後，下列檢查可離線執行。
 
 ```bash
-# 基本建置
-go build -o bluemap-action ./cmd/bluemap-action/
-
-# 附帶版本標籤的建置
+go build ./...
+go vet ./...
+go test ./...
+go test -race ./...
 go build -ldflags "-X main.version=$(git describe --tags --always --dirty)" \
   -o bluemap-action ./cmd/bluemap-action/
+./bluemap-action -h
 ```
 
-### 本地執行
+[CI](../.github/workflows/ci.yml) 在推送至 `main` 或向 `main` 提出 PR 時執行前三項。測試涵蓋 CLI、設定、備份下載與解壓、版本與地圖檢查、渲染監看、前端、壓縮和語言檔等。新測試放在對應套件的 `*_test.go`，用暫存目錄、測試資料和本機 HTTP 伺服器，避免依賴真實面板。修改 workflow 時也請在儲存庫根目錄執行 `actionlint`，使用 `.github/actionlint.yaml` 的執行器標籤。
+
+### 本機渲染
+
+用獨立的測試目錄，先確認[版本與世界目錄](configuration.md#版本檢查)，並設定 `PTERODACTYL_PANEL_URL` 和 `PTERODACTYL_API_KEY`。實際渲染會連外、清除有標記的世界並執行目錄中的腳本。需要相容的 Java（workflow 預設 Temurin 25），有 `.py` 或 `.sh` 腳本才需要 `python3` 或 `sh`。
 
 ```bash
-export PTERODACTYL_PANEL_URL="https://panel.example.com"
-export PTERODACTYL_API_KEY="your-api-key"
-
-# 指定伺服器目錄
-./bluemap-action -dir test/test-onlinemap
+./bluemap-action -dir onlinemap-01
 ```
 
-### CLI 參數
+`-dir` 預設為 `.`。若要重畫全部地圖，在命令後加 `-force-render`。若只要重畫指定地圖，加 `-force-render -force-maps overworld,nether`。兩個旗標都不寫入 `config.toml`。請先看[重畫限制](../README.md#強制重畫)。
 
-| 參數 | 預設值 | 說明 |
-|---|---|---|
-| `-dir` | `.` | 包含 `config.toml` 的伺服器目錄 |
+## 建置與部署
 
-## 程式碼規範
+[build-map.yml](../.github/workflows/build-map.yml) 先在 `runs-on-cache-hit` 上執行 `check-cache`（上限 5 分鐘）。`lookup-only` 查詢只要取得非空的 `cache-matched-key` 就算命中。一般命中使用 `runs-on-cache-hit`，手動強制重畫優先使用 `runs-on-cache-miss`，未命中也用後者。
 
-### 專案佈局
+`build-map` 最多執行 360 分鐘。啟用部署時先核對站台 ID 與權杖，接著取出呼叫端儲存庫、安裝 Java、解析執行檔 tag，並以同一版的 `checksums.txt` 驗證 Linux amd64 執行檔。要求強制重畫時還會確認旗標。還原快取後才執行 CLI。若啟用部署，會先確認 `web/index.html` 和 `web/settings.json` 存在且非空，最後從 `web/` 執行 Netlify CLI 27 的 `deploy --prod --no-build`。
 
-- `cmd/` — 可執行檔進入點
-- `internal/` — 內部套件（不可被外部專案引用）
-- 標準 Go 專案佈局
+### 快取鍵與還原規則
 
-### 錯誤處理
+建置與[刷新](../.github/workflows/refresh-cache.yml)都使用 `{server-directory}/web/maps`。根目錄 `.` 的 `label` 是儲存庫名稱。其他路徑去掉尾端斜線後，把 `/` 換成 `-`，例如 `servers/east/` 變成 `servers-east`。請避免不同站台產生相同標籤。兩份 workflow 要用完全相同的 `server-directory`，並使用相容的執行器。快取版本也取決於路徑和壓縮工具，還原還受分支範圍限制。
 
-- 使用 `fmt.Errorf` 搭配 `%w` 進行錯誤包裝
-- 設定驗證採 fail-fast 模式：缺少必填欄位時透過 `log.Fatal` 立即終止
-- 日誌輸出至 stdout；警告輸出至 stderr
+| 用途 | 鍵 |
+|---|---|
+| 建置 | `bluemap-maps-{label}-{run_id}-{run_attempt}` |
+| 刷新 | `bluemap-maps-{label}-refresh-{run_id}-{run_attempt}` |
+| 共用還原前綴 | `bluemap-maps-{label}-` |
 
-### 依賴管理
+- 完全命中時沿用原快取，不重存。否則依前綴找最近可用的快取，包含舊格式。重跑時 `run_attempt` 會改變，因此可存成新的鍵。
+- 建置探測未命中時可從頭渲染。若探測命中，實際還原卻未命中，建置會失敗。前綴命中或從頭建置後，`actions/cache` 只在作業成功時嘗試儲存，部署失敗也不會儲存。
+- 刷新作業上限 30 分鐘。還原不到或沒有地圖檔時只警告，不建立空快取。刷新仍需足夠的磁碟空間來解壓與重新打包。排程與容量都可能影響[快取保留](../README.md#刷新快取)。
 
-專案僅依賴 `github.com/BurntSushi/toml`，其餘功能皆使用 Go 標準函式庫。新增依賴前請謹慎評估必要性。
+## 發版、測試與退回
 
-### 測試
+**只有手動執行 [Release](../.github/workflows/release.yml) 才會發版。** 不要先推送 tag，workflow 會拒絕已存在的 tag。`@main` 的呼叫端會直接取得 workflow 變更，`bluemap-action-version: latest` 則要等到正式發版才會換執行檔。
 
-目前尚未有測試檔案。新增測試時，請遵循 Go 慣例，將 `*_test.go` 放在對應原始碼旁。
-
-## Release 流程
-
-推送符合 `v*` 格式的 tag 時，GitHub Actions 會自動觸發 release 流程（`.github/workflows/release.yml`）：
-
-1. Checkout 完整 Git 歷史
-2. 設定 Go 環境（版本來自 `go.mod`）
-3. 從 Git tag 取得版本號
-4. 交叉編譯多平台二進位檔：
-   - `linux/amd64`、`linux/arm64`
-   - `darwin/amd64`、`darwin/arm64`
-   - `windows/amd64`
-5. 產生 SHA256 checksum
-6. 建立 GitHub Release 並上傳所有檔案
-
-### 建立新 Release
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-GitHub Actions 會自動完成建置與發佈。
-
-## Reusable Workflow 開發
-
-Reusable workflow 定義在 `.github/workflows/build-map.yml`，其他 repository 可以直接呼叫。
-
-### 工作流程 Jobs
-
-工作流程由兩個 job 組成：
-
-#### 1. `check-cache` — 快取偵測與 Runner 選擇
-
-在 `runs-on-cache-hit` runner 上執行（快取查詢為輕量操作，不需要較大的機器）。使用 `actions/cache/restore` 搭配 `lookup-only: true` 探測是否存在 `web/maps` 快取，不會下載檔案。
-
-- **有快取** → 選擇較小的 `runs-on-cache-hit` runner 執行建置 job
-- **無快取** → 選擇較大的 `runs-on-cache-miss` runner 執行建置 job
-
-#### 2. `build-map` — 建置與部署
-
-在 `check-cache` 選定的 runner 上執行。步驟：
-
-1. **Checkout** — 取出呼叫方的 repository
-2. **Set up Java** — 安裝 Temurin JDK（預設 21）
-3. **Download bluemap-action** — 從 GitHub Releases 下載二進位檔
-4. **Restore cache** — 還原 `web/maps` 快取（增量渲染）
-5. **Build map** — 執行 bluemap-action
-6. **Deploy to Netlify** — 條件性部署（可透過 `deploy-to-netlify` 控制）
-
-### 增量渲染
-
-工作流程使用 `actions/cache` 快取 `web/maps` 目錄。BlueMap CLI 支援增量渲染，已渲染過的區塊不會重新處理，大幅縮短後續渲染所需時間。
-
-快取鍵格式：
-- 主要鍵：`bluemap-maps-{server-directory}-{run-id}`
-- 還原鍵：`bluemap-maps-{server-directory}-`（匹配最近一次的快取）
-
-### 成本優化
-
-`check-cache` job 會根據快取狀態自動選擇合適的 runner 規格：
-
-- **有快取（增量渲染）** — 使用較小的 `runs-on-cache-hit` runner（預設：2 vCPU），僅需重新渲染變動的區塊
-- **無快取（完整渲染）** — 使用較大的 `runs-on-cache-miss` runner（預設：8 vCPU），需要完整渲染地圖
-
-`check-cache` 探測 job 在 `runs-on-cache-hit` runner 上執行，因為快取查詢為輕量操作，不需要較大的機器。
-
-### `refresh-cache.yml` — 快取刷新
-
-GitHub Actions 快取超過 7 天未被存取即會被自動清除。`build-map.yml` 每次成功建置後會儲存含 `run_id` 的新快取 entry，理論上每次 build 都會重設計時器。但若渲染週期恰為 7 天，快取可能在 build 前的邊界時刻被清除，導致非預期的完整渲染。
-
-`refresh-cache.yml` 設計為每 5 天執行一次，在到期前主動刷新快取：
-
-1. 使用 `restore-keys` 還原最近一次的 `web/maps` 快取（下載至 runner）
-2. Job 結束時以新的 `run_id` 為主要 key 儲存快取 → 確實建立新 entry，重設 7 天計時器
-3. 不需要 checkout、Java 或 Pterodactyl 憑證，使用最小 runner 即可
-
-> **為何不只用 `actions/cache/restore`？** GitHub 文件指出快取「7 天未被存取」即過期，但「存取」是否包含 restore（下載）操作並無官方保證。使用完整的 `actions/cache`（含 save）可確保建立新 entry，明確重設計時器，不依賴未定義行為。
-
-快取 key 格式與 `build-map.yml` 相同，兩個 workflow 的快取可互相存取：
-
-- 主要鍵：`bluemap-maps-{server-directory}-{run-id}`
-- 還原鍵：`bluemap-maps-{server-directory}-`
-
-### 測試 Reusable Workflow
-
-專案提供 `.github/workflows/test-reusable-workflow.yml`，可手動觸發來測試 reusable workflow：
-
-```bash
-gh workflow run test-reusable-workflow.yml
-```
-
-這會使用 `test/test-onlinemap` 目錄進行測試建置。
+1. **建立預發版。** 在 GitHub Actions 選 **Release → Run workflow**，選定目標 ref，核對提交。`version` 填尚未使用的 `vMAJOR.MINOR.PATCH` 數字版本，勾選 `prerelease`。若要原地轉正式版，這時就用預定的正式版號。帶 `-rc.1` 等後綴的版本必須勾選 `prerelease`。
+2. **核對產物。** workflow 會驗證版本格式與 tag，執行 `go vet ./...` 和 `go test ./...`，以 `-X main.version` 寫入版本，交叉編譯[五個平台](../README.md#本機執行)並產生 SHA-256 清單 `checksums.txt`。最後以該次的 `GITHUB_SHA` 為目標建立 tag 與 GitHub Release，自動產生說明並上傳檔案。確認預發版未成為 `latest`。
+3. **指定 tag 測試。** 手動執行 [Test Reusable Workflow](../.github/workflows/test-reusable-workflow.yml)，把 `bluemap-action-version` 從 `latest` 改為剛發佈的完整 tag，保持 `deploy: false`（預設）。它會用 `test/test-onlinemap`、真實面板備份和快取執行，消耗執行器額度。核對版本、地圖載入、前端同步與摘要。**勾選 `deploy` 會傳入 Netlify 權杖並部署到指定的正式站。**
+4. **轉正式版。** 測試通過後，在 GitHub Releases 編輯使用正式版號的同一筆發行，取消勾選預發版並確認為最新正式版。若測試的是帶後綴的 tag，另從相同提交用未使用的正式版號執行 Release，取消勾選 `prerelease`，再核對新產物。
+5. **需要退回時**，把有問題的發行改回預發版並核對 `latest`，或把呼叫端 `bluemap-action-version` 固定為前一個相容的 tag。退回 `v1.4.0` 時須關閉強制重畫，並確認舊版能處理目前的世界與前端。若問題出在 workflow，另將 `uses` 的 `@main` 改為相容的 ref。退回執行檔不會復原已部署的網站或快取。

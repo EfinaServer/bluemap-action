@@ -1,138 +1,42 @@
-# CLAUDE.md
+# bluemap-action maintainer guide
 
-Guide for AI assistants working on **bluemap-action**.
+This Go CLI renders one Pterodactyl backup into a static BlueMap site. The reusable workflow owns map caching and Netlify deployment. Keep [README](README.md), [README.en.md](README.en.md), [docs](docs/) and [docs/en](docs/en/) in sync. See [configuration](docs/en/configuration.md) and [release procedures](docs/en/development.md).
 
-## Project Overview
+## Build and test
 
-**bluemap-action** is a Go CLI tool that automates Minecraft 3D map rendering and deployment. It downloads world backups from a Pterodactyl panel, renders them with BlueMap CLI, and produces a static web site ready for Netlify hosting.
-
-## Repository Structure
-
-```
-bluemap-action/
-├── cmd/bluemap-action/
-│   └── main.go                  # CLI entry point (9-step pipeline)
-├── internal/
-│   ├── analyzer/analyzer.go     # World and web output size reporting
-│   ├── assets/assets.go         # Rewrites web asset references to compressed variants
-│   ├── bluemap/
-│   │   ├── download.go          # BlueMap CLI jar download from GitHub Releases
-│   │   ├── render.go            # Executes BlueMap CLI via java -jar
-│   │   └── scripts.go           # Runs custom scripts from scripts/ directory
-│   ├── config/config.go         # TOML config parsing and validation
-│   ├── extractor/extractor.go   # tar.gz backup download and world extraction
-│   ├── lang/
-│   │   ├── lang.go              # Embedded language file deployment
-│   │   └── files/               # Embedded .conf language files (en, settings, zh-CN, zh-TW, zh-HK)
-│   ├── netlify/deploy.go        # Generates netlify.toml for static hosting
-│   └── pterodactyl/client.go    # Pterodactyl panel Client API integration
-├── test/
-│   └── test-onlinemap/          # Example server configuration for testing
-├── .github/workflows/           # CI/CD workflows
-├── go.mod                       # Go 1.24.7, single dependency (BurntSushi/toml)
-└── go.sum
-```
-
-## Build & Run
+Use Go 1.27.5+ and keep `github.com/BurntSushi/toml` as the sole external Go dependency. Write offline `*_test.go` cases beside the code, with `t.TempDir`, local HTTP servers and fixtures. CI runs build, vet and tests.
 
 ```bash
-# Build
+go build ./...
+go vet ./...
+go test ./...
+go test -race ./...
 go build -o bluemap-action ./cmd/bluemap-action/
-
-# Build with version tag
-go build -ldflags "-X main.version=$(git describe --tags --always --dirty)" \
-  -o bluemap-action ./cmd/bluemap-action/
-
-# Run against a server directory
-export PTERODACTYL_PANEL_URL="https://panel.example.com"
-export PTERODACTYL_API_KEY="your-api-key"
-./bluemap-action -dir test/test-onlinemap
+./bluemap-action -h
 ```
 
-### Version resolution
+Run `actionlint` at the repository root for workflow edits. `.github/actionlint.yaml` lists Blacksmith labels. `.github/workflows/test-reusable-workflow.yml` uses real backups from the panel for `test/test-onlinemap`, defaults to no deployment and can publish to production if `deploy` is selected. Release is manual. Workflow refs and released binary tags change independently.
 
-The binary version is determined in this order:
-1. `-ldflags "-X main.version=..."` at build time
-2. Git revision from `debug.ReadBuildInfo()` (truncated to 7 chars)
-3. Fallback: `"dev"`
+A real render needs `PTERODACTYL_PANEL_URL`, `PTERODACTYL_API_KEY`, compatible Java (Actions uses Temurin 25), `Asia/Taipei` zone data and network access. Use a disposable server directory. Never run untrusted scripts. The binary reports the value injected with `-X main.version`, the seven-character VCS revision or `dev`, in that order.
 
-## Execution Pipeline
+## Code map and execution order
 
-The tool runs a sequential 9-step pipeline (`cmd/bluemap-action/main.go`):
+`cmd/bluemap-action/main.go` handles flags, cancellation and `run`. `checks.go` handles save and layout checks. Packages below live under `internal/`. Return errors with context and `%w` and pass diagnostics to `notice`. `finish` prints totals and uses `summary.go` to append available results to `GITHUB_STEP_SUMMARY` even on failure.
 
-1. **Download & extract** — Fetch latest successful backup from Pterodactyl, extract world directories from tar.gz
-2. **Analyze worlds** — Report extracted world sizes (dimension breakdown for vanilla, per-folder for plugin, per-dimension scan for unified)
-3. **Download BlueMap CLI** — Fetch the jar from GitHub Releases (cached if already present)
-4. **Deploy language files** — Copy embedded `.conf` files to `web/lang/`, substituting placeholders
-5. **Deploy netlify.toml** — Write static site config (SPA redirect, gzip headers)
-6. **Run custom scripts** — If a `scripts/` directory exists in the server directory, execute all `.py` and `.sh` scripts in alphabetical order (optional, skipped if directory absent)
-7. **Render** — Execute `java -jar bluemap-cli.jar -v <mcVersion> -r`
-8. **Rewrite asset refs** — Rewrite `.prbm` → `.prbm.gz` and `/textures.json` → `/textures.json.gz` in the generated JS bundle so Netlify serves pre-compressed files directly
-9. **Analyze output** — Report total size, file count, and largest file in `web/`
+Before download, `config` validates TOML and resolves roots. `compat` checks the BlueMap CLI ceiling. `mapcheck` verifies any forced IDs. Scheduled runs reject `-force-render`. `-force-maps` alone warns and is ignored.
 
-## Configuration
+1. `pterodactyl` follows advertised pages for the newest successful backup. `extractor` clears owned roots, streams or downloads ranges, verifies gzip and records nonempty region locations throughout the backup. Only discard world roots containing a valid empty `.bluemap-action` marker file. `auto` needs a valid 206 `Content-Range` and at least 64 MiB for parallel download.
+2. `worldversion` reads bounded gzip NBT from each extracted `level.dat`. A newer save or unverifiable primary fails. `version_check = "off"` downgrades both version checks to warnings. `analyzer` reports sizes. Use `plugin` for split roots (including Spigot 26.1+), `vanilla` for legacy shared roots and `unified` for modern shared roots.
+3. `compat` resolves assets and `bluemap/download.go` verifies cached and downloaded jars when a SHA-256 is available.
+4. `webapp` syncs `webapp.zip` before rendering. `lang` deploys embedded files.
+5. `netlify` writes `web/netlify.toml` with the SPA fallback and gzip headers.
+6. `bluemap/scripts.go` runs `scripts/` files in filename order via `python3` or `sh` from the server directory. Keep `PTERODACTYL_*`, `GH_TOKEN`, `GITHUB_TOKEN` and `NETLIFY_AUTH_TOKEN` out of script and Java environments.
+7. `mapcheck` rechecks selection and final map sources. Preserve display-only maps without `world`. `bluemap/render.go` runs Java, adding `-f` and optional `-m` for forced runs. `bluemap/monitor.go` checks actual update counts because BlueMap can exit successfully after a load failure.
+8. Reinstall languages after BlueMap writes defaults. `assets` validates settings and rewrites only the current entry script for gzip. `webapp/webfiles` handles shared file access. Client decompression is unsupported.
+9. `analyzer` reports total web size, file count and largest file size.
 
-Each server directory needs a `config.toml`:
+## Updating upstream data
 
-```toml
-server_id       = "8e22b0c9"    # Pterodactyl server identifier
-server_type     = "vanilla"      # "vanilla", "plugin", or "unified"
-world_name      = "world"        # Base world folder name
-mc_version      = "1.21.11"      # Minecraft version for rendering
-bluemap_version = "5.16"         # BlueMap CLI version to download
-name            = "My Server"    # Optional display name (defaults to directory name)
-# download_mode = "auto"         # Optional: "auto" (default) | "parallel" | "single"
-# download_connections = 0       # Optional: 0 (default, auto-scale by file size) | 1-32 (fixed count)
-```
-
-### Server types
-
-- **vanilla** — Dimensions are subdirectories: `world/`, `world/DIM-1/`, `world/DIM1/`. Only one folder extracted.
-- **plugin** — Dimensions are separate folders: `world/`, `world_nether/`, `world_the_end/`. All three extracted.
-- **unified** — Minecraft 26.1+ structure used by both vanilla and plugin servers: every dimension lives under `world/dimensions/<namespace>/<dimension>/` (e.g. `world/dimensions/minecraft/overworld/`, `.../the_nether/`, `.../the_end/`). Only one folder extracted; sizes are reported per dimension by scanning `dimensions/*/*`.
-
-### Required environment variables
-
-| Variable | Description |
-|---|---|
-| `PTERODACTYL_PANEL_URL` | Panel base URL (e.g. `https://panel.example.com`) |
-| `PTERODACTYL_API_KEY` | Pterodactyl client API key |
-
-## Key Design Decisions
-
-- **Single dependency** — Only `github.com/BurntSushi/toml` for config parsing. Everything else uses the Go standard library.
-- **Embedded language files** — Language `.conf` files are compiled into the binary via `//go:embed`. Placeholders (`{toolVersion}`, `{minecraftVersion}`, `{projectName}`, `{renderTime}`) are substituted at runtime.
-- **Three download modes** — Controlled by `download_mode` in `config.toml` (`auto` / `parallel` / `single`). In `auto` mode the server is probed with a `GET Range: bytes=0-0` request: if it responds with `206 Partial Content` and the backup is ≥ 64 MB, parallel HTTP Range connections are used (temp file required); otherwise the response body is streamed directly into the tar reader (no temp file). Using GET instead of HEAD for probing ensures compatibility with S3 Presigned URLs, which are typically signed for GET only. `parallel` forces multi-connection and errors if Range or Content-Length is absent. `single` forces streaming. The log line always states which mode was chosen and the reason.
-- **Adaptive connection count** — The number of parallel connections scales automatically based on file size: 2 for < 256 MiB, 4 for 256 MiB–1 GiB, 8 for 1–4 GiB, and 12 for ≥ 4 GiB. The `download_connections` config option (1–32) overrides this with a fixed count when set.
-- **Temp-file extraction (parallel only)** — Parallel download pre-allocates a temporary `.backup-*.tar.gz` file (same filesystem as the output directory to avoid cross-device rename issues), each worker writes its chunk via `WriteAt`, then the file is re-opened for sequential tar.gz extraction. The temp file is removed on completion.
-- **Path traversal protection** — The extractor validates that all extracted paths stay within the output directory.
-- **Atomic file writes** — BlueMap CLI jar downloads use a `.tmp` file with rename to prevent partial files.
-- **Timezone** — Render timestamps use `Asia/Taipei` timezone.
-
-## Runtime Requirements
-
-- **Go 1.24.7+** for building
-- **Java runtime** for BlueMap CLI execution
-- **Python 3** (optional) — only needed if a server's `scripts/` directory contains `.py` scripts
-- Network access to: Pterodactyl panel API, GitHub Releases (BlueMap CLI download)
-
-## Code Conventions
-
-- Standard Go project layout: `cmd/` for entry points, `internal/` for private packages
-- No test files exist yet — when adding tests, follow Go convention (`*_test.go` alongside source)
-- Error handling uses `fmt.Errorf` with `%w` wrapping throughout
-- All packages are under `internal/` — not importable by external projects
-- Config validation is fail-fast: missing required fields cause immediate `log.Fatal`
-- Logging goes to stdout; warnings go to stderr
-
-## Adding a New Server
-
-1. Create a directory (e.g. `onlinemap-02/`)
-2. Add a `config.toml` with required fields
-3. Copy BlueMap config files into `config/` subdirectory (maps, storages, core.conf, webapp.conf)
-4. Run the tool with `-dir onlinemap-02`
-
-## Gitignore
-
-- `/bluemap-action` — compiled binary
-- `onlinemap-*/web/lang/` — generated language files (recreated each run)
+- **Compatibility.** Follow [table.go](internal/compat/table.go). From the official BlueMap GitHub Releases API, take the Minecraft ceiling from the CLI row, the exact case-sensitive filename from `assets[].name` and the SHA-256 hex from `assets[].digest`. For missing digests (5.0 through 5.7), run `shasum -a 256` on the official jar from `browser_download_url` and record `computed_sha256`. Append a row to `internal/compat/table.go` and its trimmed API record to `internal/compat/testdata/releases.json` in matching order. Update `TestReleaseTable`’s count and version assumptions, ceiling tests and unlisted-tag fixtures. Run `go test ./internal/compat ./cmd/bluemap-action`.
+- **Languages.** Extract `de/bluecolored/bluemap/webapp.zip` from the official jar. Use its `lang/{en,zh-CN,zh-TW,zh-HK}.conf` and the `translationKeys` rules in [lang_test.go](internal/lang/lang_test.go). Rebuild the sorted `internal/lang/testdata/v5.31.keys` format with one dotted leaf per line followed by only the locales shipping it, in that order. Rename the baseline and update `TestDeploy` for the new version. Reconcile `internal/lang/files/` while retaining local footer placeholders, BlueMap placeholders, the corrected zh-TW closing tag, zh-CN chunk borders and the four-locale menu. Run `go test ./internal/lang`.
+- **Frontend.** Compare the new stock `index.html` against `fingerprint` in `internal/webapp/page.go`. Preserve historical fingerprints and test any new stock template, hashed references and gzip URL forms with `go test ./internal/webapp ./internal/assets`.

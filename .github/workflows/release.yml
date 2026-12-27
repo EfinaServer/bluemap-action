@@ -4,29 +4,67 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. v1.0.0)"
+        description: "Release version (e.g. v1.5.0 or v1.5.0-rc.1)"
         required: true
+        type: string
+      prerelease:
+        description: "Mark this release as a prerelease (required for a prerelease suffix)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: bluemap-release-${{ inputs.version }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version }}
+      PRERELEASE: ${{ inputs.prerelease }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate version
+        run: |
+          number='(0|[1-9][0-9]*)'
+          id="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          pattern="^v$number\.$number\.$number(-$id(\.$id)*)?$"
+          if [[ ! "$VERSION" =~ $pattern ]]; then
+            echo "::error::Expected a release tag like v1.5.0 or v1.5.0-rc.1."
+            exit 1
+          fi
+          if [[ "$VERSION" == *-* && "$PRERELEASE" != true ]]; then
+            echo "::error::Select prerelease when the version has a prerelease suffix."
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/$VERSION"; then
+            echo "::error::Tag $VERSION already exists."
+            exit 1
+          fi
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
       - name: Build binaries
         run: |
-          ldflags="-X main.version=${{ inputs.version }}"
+          ldflags="-X main.version=$VERSION"
           targets=(
             "linux/amd64"
             "linux/arm64"
@@ -48,13 +86,14 @@ jobs:
 
       - name: Generate checksums
         working-directory: dist
-        run: sha256sum * > checksums.txt
+        run: sha256sum -- bluemap-action-* > checksums.txt
 
       - name: Create release and upload assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ inputs.version }}" \
-            --generate-notes \
-            --target "${{ github.sha }}" \
-            dist/*
+          args=(--generate-notes --target "$GITHUB_SHA")
+          if [[ "$PRERELEASE" == true ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$VERSION" "${args[@]}" dist/*

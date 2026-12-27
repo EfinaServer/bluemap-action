@@ -1,7 +1,19 @@
 name: Test Reusable Workflow
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy the rendered map to the production Netlify site"
+        type: boolean
+        default: false
+      bluemap-action-version:
+        description: "Release tag to test (e.g. v1.5.0-rc.1) or latest"
+        type: string
+        default: "latest"
+
+permissions:
+  contents: read
 
 jobs:
   test-build-map:
@@ -10,9 +22,10 @@ jobs:
       runs-on-cache-hit: blacksmith-2vcpu-ubuntu-2404
       runs-on-cache-miss: blacksmith-8vcpu-ubuntu-2404
       server-directory: test/test-onlinemap
+      bluemap-action-version: ${{ inputs.bluemap-action-version }}
       netlify-site-id: 0e027990-adef-4b7f-99e1-957d387a9128
-      deploy-to-netlify: true
+      deploy-to-netlify: ${{ inputs.deploy }}
     secrets:
       PTERODACTYL_PANEL_URL: ${{ secrets.PTERODACTYL_PANEL_URL }}
       PTERODACTYL_API_KEY: ${{ secrets.PTERODACTYL_API_KEY }}
-      NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+      NETLIFY_AUTH_TOKEN: ${{ inputs.deploy && secrets.NETLIFY_AUTH_TOKEN || '' }}

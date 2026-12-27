@@ -1,200 +1,43 @@
-# Architecture
+# 執行架構
 
-> **[English](en/architecture.md)**
+[English](en/architecture.md) · [設定](configuration.md) · [開發與發版](development.md)
 
-本文件說明 bluemap-action 的內部架構、執行流程與設計決策。
+每次執行 CLI 會處理一個伺服器目錄，產生 `web/`。下載執行檔、還原與儲存地圖快取、選擇執行器和部署正式站由 [GitHub Actions](../.github/workflows/build-map.yml) 負責。`internal/netlify` 只產生網站設定。
 
-## 專案結構
+## 執行順序
 
-```
-bluemap-action/
-├── cmd/bluemap-action/
-│   └── main.go                  # CLI 進入點（執行管線）
-├── internal/
-│   ├── analyzer/analyzer.go     # 世界檔案與輸出大小分析
-│   ├── assets/assets.go         # 靜態資源壓縮參照改寫
-│   ├── bluemap/
-│   │   ├── download.go          # 從 GitHub Releases 下載 BlueMap CLI jar
-│   │   ├── render.go            # 透過 java -jar 執行 BlueMap CLI 渲染
-│   │   └── scripts.go           # 執行 scripts/ 目錄中的自訂腳本
-│   ├── config/config.go         # TOML 設定檔解析與驗證
-│   ├── extractor/extractor.go   # tar.gz 備份下載與世界目錄擷取
-│   ├── lang/
-│   │   ├── lang.go              # 嵌入式語言檔案部署
-│   │   └── files/               # 嵌入的 .conf 語言檔 (en, zh-CN, zh-TW, zh-HK)
-│   ├── netlify/deploy.go        # 產生 netlify.toml 靜態網站設定
-│   └── pterodactyl/client.go    # Pterodactyl 面板 Client API 整合
-├── test/
-│   └── test-onlinemap/          # 測試用伺服器設定範例
-├── .github/workflows/           # CI/CD 工作流程
-├── go.mod                       # Go 1.24.7，唯一依賴：BurntSushi/toml
-└── go.sum
-```
+[main.go](../cmd/bluemap-action/main.go) 的 `run` 先檢查旗標、面板環境變數與時區，再用 `internal/config` 載入 TOML。`internal/compat` 在下載前確認 Minecraft 版本未超過 BlueMap CLI 支援的上限。有指定重畫清單時，`internal/mapcheck` 先依檔名核對 ID。
 
-## 執行管線
+| 步驟 | 主要套件與工作 |
+|---|---|
+| 1. 下載與解壓 | `pterodactyl` 讀取面板 API 宣告的所有備份分頁，按建立時間取最新的成功備份和簽署網址。`extractor` 清除有標記的舊世界，串流或平行下載，只解出選定的目錄。 |
+| 2. 檢查世界 | `worldversion` 讀取各根目錄的 gzip NBT `level.dat`。[checks.go](../cmd/bluemap-action/checks.go) 比對版本、檢查結構。`analyzer` 依舊版維度、分開的世界目錄或 `dimensions/*/*` 統計大小。 |
+| 3. 取得 BlueMap | `compat` 解析 jar 名稱與 SHA-256。`bluemap` 檢查本機 jar，必要時重新下載。 |
+| 4. 準備前端 | `webapp` 從 jar 同步頁面和資源。`lang` 寫入內嵌語言檔。 |
+| 5. 設定靜態網站 | `netlify` 寫入 `web/netlify.toml`，將單頁應用程式的備援路徑指向 `/index.html`，並為 `*.json.gz` 與 `*.prbm.gz` 設定 `Content-Encoding: gzip`。 |
+| 6. 執行自訂腳本 | `bluemap.RunScripts` 在伺服器目錄依檔名順序執行 `scripts/` 直屬的 `.py` 與 `.sh`。任一腳本失敗就停止。 |
+| 7. 檢查地圖並渲染 | `mapcheck` 重新核對指定的 ID，檢查腳本處理後的地圖來源和檔案儲存的壓縮方式。`bluemap.Render` 在伺服器目錄執行 `java -jar <jar> -v <mc_version> -r`，強制重畫時加 `-f`，有指定 ID 時再加 `-m <ids>`。 |
+| 8. 完成網站 | `lang` 再次寫入語言檔，避免首次渲染安裝的檔案蓋掉內建版本。`assets` 檢查輸出設定並改寫壓縮資源路徑。 |
+| 9. 統計輸出 | `analyzer` 計算 `web/` 的總大小、檔案數及最大檔案大小。無法統計時會警告。 |
 
-`cmd/bluemap-action/main.go` 定義了一個循序執行的管線，處理單一伺服器目錄：
+## 資料完整性
 
-```
-┌─────────────────────────────────────────────────────────┐
-│ 1. 下載並擷取世界檔案                                       │
-│    從 Pterodactyl 取得最新成功備份 → 串流解壓 tar.gz          │
-│    → 僅擷取對應的世界目錄                                    │
-├─────────────────────────────────────────────────────────┤
-│ 2. 分析世界大小                                            │
-│    報告世界大小（vanilla 維度 / plugin 資料夾 / unified 各維度）│
-├─────────────────────────────────────────────────────────┤
-│ 3. 下載 BlueMap CLI                                       │
-│    從 GitHub Releases 取得 jar（若已快取則跳過）              │
-├─────────────────────────────────────────────────────────┤
-│ 4. 部署語言檔案                                            │
-│    複製嵌入的 .conf 到 web/lang/，替換佔位符                 │
-├─────────────────────────────────────────────────────────┤
-│ 5. 部署 netlify.toml                                      │
-│    寫入靜態網站設定（SPA 重導、gzip 標頭）                    │
-├─────────────────────────────────────────────────────────┤
-│ 6. 執行自訂腳本                                            │
-│    依字母順序執行 scripts/ 中的 .py 與 .sh 腳本              │
-│    （若 scripts/ 目錄不存在則自動略過）                       │
-├─────────────────────────────────────────────────────────┤
-│ 7. 渲染                                                   │
-│    執行 java -jar bluemap-cli.jar -v <mcVersion> -r       │
-├─────────────────────────────────────────────────────────┤
-│ 8. 改寫資源參照                                            │
-│    .prbm → .prbm.gz、/textures.json → /textures.json.gz  │
-├─────────────────────────────────────────────────────────┤
-│ 9. 分析輸出                                               │
-│    報告 web/ 目錄總大小                                     │
-└─────────────────────────────────────────────────────────┘
-```
+- **下載與磁碟。** `auto` 採用 `GET` 探測，讓只簽署 GET 的網址也能使用。依 `206` 回應的 `Content-Range` 判斷是否達 64 MiB 門檻。串流直接把壓縮資料送給解壓器，仍會寫出世界檔案。平行下載會先配置 `.backup-*.tar.gz` 暫存檔，以 `WriteAt` 寫入各段，核對範圍和長度，關閉後重新開啟循序解壓，結束時移除。詳見[下載限制](configuration.md#下載備份)。
+- **解壓。** 工具先檢查所有目標目錄的 `.bluemap-action` 標記，避免刪除來路不明的資料。新目錄先寫標記，再以 `os.Root` 限制寫入範圍。讀完 tar 後仍繼續讀到 gzip 結尾以驗證校驗碼。同時記錄整份備份中非空區域檔的位置，供地圖檢查比對。
+- **jar 驗證。** 內建表以外的版本會查 GitHub Release。同一 tag 的查詢結果可供版本檢查與下載共用。有 `GH_TOKEN` 時用它查詢。取不到 SHA-256 時會警告並略過摘要驗證。有摘要時，本機檔案不符就重抓，下載內容仍不符則失敗。暫存 jar 完成驗證後才改名。
+- **地圖載入。** `mapcheck` 只判讀能確定的 HOCON 或 JSON 欄位。`bluemap/monitor.go` 直接轉送兩個輸出串流，以 `Start updating N maps` 核對數量。偵測到漏載就中止 Java，在支援中斷訊號的平台先留 10 秒讓 BlueMap 收尾。若預檢無法判讀來源，遇到 `No regions found` 時就用 BlueMap 印出的世界與維度比對備份。`tiles.go` 在渲染前後檢查所選地圖的圖磚，也在部分重畫前確認未選取地圖有可沿用的輸出。詳見[地圖檢查](configuration.md#地圖檢查)。
+- **壓縮。** `webapp/webfiles` 提供前端與壓縮步驟共用的檔案操作。`assets` 檢查 `web/settings.json`，再從 `index.html` 找出唯一的入口 JS。將 `.prbm` 和 `textures.json` 改為 `.prbm.gz` 和 `textures.json.gz`，不重複加副檔名。找不到任一種參照會失敗。
 
-### GitHub Step Summary
+## 診斷與摘要
 
-在 CI 環境中（`CI=true`），管線結束時會將建置摘要寫入 `$GITHUB_STEP_SUMMARY`，產生 Markdown 格式的報告，包含：
+`internal/notice` 在本機將警告和錯誤寫入標準錯誤輸出。`GITHUB_ACTIONS=true` 時則透過標準輸出建立 Actions 註解。CLI 結束時會印出總數。
 
-- **伺服器設定** — 專案名稱、伺服器 ID、類型、世界名稱、Minecraft 版本、BlueMap 版本、渲染時間
-- **備份資訊** — 備份名稱、UUID、檔案大小、下載與擷取所需時間
-- **渲染** — BlueMap CLI 渲染所需時間
-- **世界大小** — 各維度/世界的檔案大小明細
-- **Web 輸出** — `web/` 目錄總大小
+Java 執行失敗時，錯誤訊息會附上 JVM 啟動錯誤或 BlueMap 最後的警告和錯誤，最多 64 KiB。只有成功執行後仍無法辨識地圖載入數時，工具才會發出格式警告。
 
-在非 CI 環境中，此步驟會自動略過。
+不論 CLI 成功或失敗，只要 `GITHUB_STEP_SUMMARY` 指向可寫入的檔案，[summary.go](../cmd/bluemap-action/summary.go) 就會附加 Markdown 摘要，先列錯誤和警告，再列已取得的伺服器設定、備份、下載時間、重畫選項、渲染時間、各世界大小與網站統計。`CI=true` 但沒有指定路徑時只會警告。渲染時間採 `Asia/Taipei`。
 
-## 各模組說明
+## 執行環境
 
-### `internal/pterodactyl`
+建置需要 Go 1.27.5 以上。執行時需要相容的 Java、台北時區資料，以及連往面板、備份主機、GitHub 和 Minecraft 資源下載站的網路。`.py` 透過 `python3` 執行，`.sh` 透過 `sh` 執行。只加入可信任的腳本，腳本能改寫世界與設定。詳見[環境變更](configuration.md#升級時的行為變更)。
 
-封裝 Pterodactyl 面板 Client API 的互動邏輯：
-
-- `ListBackups()` — 取得伺服器的所有備份，依建立時間降序排列
-- `GetLatestBackup()` — 回傳最近一次成功的備份
-- `GetBackupDownloadURL()` — 取得簽署過的下載 URL
-
-### `internal/extractor`
-
-處理備份檔案的下載與解壓，支援三種下載模式（由 `config.toml` 的 `download_mode` 控制）：
-
-- **`auto`（預設）** — 以 `GET Range: bytes=0-0` 請求探測伺服器後自動選擇：伺服器回應 `206 Partial Content` 且 ≥ 64 MB 時使用平行下載（連線數依檔案大小自動調整：< 256 MiB 用 2 條、256 MiB–1 GiB 用 4 條、1–4 GiB 用 8 條、≥ 4 GiB 用 12 條；可透過 `download_connections` 覆寫），否則退回串流單線程（無暫存檔案）。相容 S3 Presigned URL。
-- **`parallel`** — 強制平行下載，連線數同樣依檔案大小自動調整；若伺服器不支援 Range 請求或無 `Content-Length` 則報錯
-- **`single`** — 強制單線程串流，HTTP 回應直接導入 tar reader，完全不寫入暫存檔案
-
-通用特性：
-- 透過世界名稱過濾，僅擷取匹配的目錄
-- 包含路徑遍歷保護，確保所有擷取路徑在輸出目錄內
-- 單一檔案上限 10 GB
-
-### `internal/config`
-
-解析 TOML 設定檔並驗證必填欄位：
-
-- `Load()` — 載入並驗證單一 `config.toml`
-- `LoadAll()` — 掃描目錄下所有含 `config.toml` 的子目錄
-- `ResolveWorlds()` — 依據伺服器類型推算世界資料夾列表
-
-### `internal/bluemap`
-
-管理 BlueMap CLI 的下載、執行與自訂腳本執行：
-
-- `EnsureCLI()` — 若 jar 不存在則下載，使用 `.tmp` 暫存再 rename（原子寫入，避免不完整檔案）
-- `Render()` — 執行 `java -jar <jar> -v <mcVersion> -r`，即時串流 stdout/stderr
-- `RunScripts()` — 依字母順序探索並執行 `scripts/` 子目錄中的 `.py` 與 `.sh` 腳本；若目錄不存在則自動略過
-
-### `internal/lang`
-
-BlueMap 翻譯檔案部署：
-
-- 將 BlueMap 本身的翻譯檔案透過 `//go:embed` 編譯進二進位檔
-- 僅保留所需語言 (en, zh-CN, zh-TW, zh-HK)，移除未使用的語言設定
-- 部署時替換佔位符：`{toolVersion}`、`{minecraftVersion}`、`{projectName}`、`{renderTime}`
-
-### `internal/netlify`
-
-產生 Netlify 靜態網站設定：
-
-- SPA 回退重導：`/*` → `/index.html`（200 狀態碼）
-- gzip 標頭：套用於 `*.json.gz` 與 `*.prbm.gz`
-
-### `internal/assets`
-
-處理靜態資源壓縮參照：
-
-- 掃描 `web/assets/index-*.js` 檔案
-- 將 `.prbm` 改寫為 `.prbm.gz`，`/textures.json` 改寫為 `/textures.json.gz`
-
-> Netlify 不支援 wildcard content-encoding rewrite，因此 JS bundle 必須直接參照已壓縮的檔案路徑，而非由伺服器動態協商。
-
-### `internal/analyzer`
-
-世界檔案與輸出大小分析：
-
-- `AnalyzeVanillaWorld()` — 分析 vanilla 伺服器的世界大小（主世界、地獄、終界）
-- `AnalyzeWorlds()` — 分析 plugin 伺服器的各世界資料夾大小
-- `AnalyzeUnifiedWorld()` — 分析 unified 伺服器的世界大小，掃描 `dimensions/*/*` 逐一列出各維度
-- `AnalyzeWebOutput()` — 計算 `web/` 目錄總大小
-- `FormatSize()` — 人類可讀的大小格式化（B、KB、MB、GB）
-
-## 設計決策
-
-### 單一依賴
-
-專案僅依賴 `github.com/BurntSushi/toml` 進行設定檔解析，其餘功能皆使用 Go 標準函式庫。這降低了供應鏈風險，並簡化建置流程。
-
-### 三種下載模式
-
-備份下載策略透過 `config.toml` 的 `download_mode` 欄位設定：
-
-- **`auto`（預設）** — 探測伺服器後自動選擇最佳策略
-- **`parallel`** — 強制平行下載，連線數依檔案大小自動調整（適合大型備份）
-- **`single`** — 強制串流，不寫入暫存檔案（最低磁碟 I/O）
-
-平行下載需要暫存檔案（同一檔案系統以避免跨裝置 rename 問題），各 worker 透過 `WriteAt` 寫入對應偏移量，下載完成後循序讀取進行解壓。串流模式則直接將 HTTP 回應導入 tar reader，完全不接觸磁碟。
-
-### 嵌入式語言檔案
-
-語言檔案透過 Go 的 `//go:embed` 指令編譯進二進位檔。這使得工具可以作為單一可執行檔分發，無需額外的資源檔案。
-
-### 原子檔案寫入
-
-BlueMap CLI jar 下載使用 `.tmp` 暫存檔案加上 rename 的方式，確保不會產生不完整的 jar 檔。若下載中斷，不會留下損壞的檔案。
-
-### 路徑遍歷保護
-
-擷取器驗證所有從 tar 歸檔中擷取的路徑，確保它們位於輸出目錄內。這防止惡意的備份檔案覆寫系統檔案。
-
-### 時區
-
-渲染時間戳使用 `Asia/Taipei` 時區，以配合專案的主要使用者群。
-
-## 版本解析
-
-二進位檔版本依以下順序決定：
-
-1. 建置時透過 `-ldflags "-X main.version=..."` 設定
-2. 從 `debug.ReadBuildInfo()` 取得 Git revision（截斷至 7 字元）
-3. 回退值：`"dev"`
-
-## 執行環境需求
-
-- **Go 1.24.7+** — 建置工具
-- **Java runtime** — 執行 BlueMap CLI
-- 網路存取：Pterodactyl 面板 API、GitHub Releases（BlueMap CLI 下載）
+執行檔版本依序取自建置時的 `-X main.version`、`debug.ReadBuildInfo()` 的 Git revision 前七碼，最後才用 `dev`。

@@ -3,32 +3,58 @@ package config
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 )
 
 const (
+	// ServerTypeVanilla is the pre-26.1 layout for vanilla and modded servers.
 	ServerTypeVanilla = "vanilla"
-	ServerTypePlugin  = "plugin"
+	// ServerTypePlugin is the separate-world layout for Spigot (including
+	// 26.1+) and pre-26.1 Paper and its derivatives.
+	ServerTypePlugin = "plugin"
+	// ServerTypeUnified is the 26.1+ layout for vanilla, modded servers,
+	// Paper, and its derivatives.
 	ServerTypeUnified = "unified"
 
 	// DownloadMode constants control how the backup is downloaded.
 	DownloadModeAuto     = "auto"     // Probe the server and choose the best mode.
 	DownloadModeParallel = "parallel" // Force parallel multi-connection download.
 	DownloadModeSingle   = "single"   // Force single-connection streaming download.
+
+	VersionCheckStrict = "strict"
+	VersionCheckOff    = "off"
+	WebSyncAuto        = "auto"
+	WebSyncOff         = "off"
 )
+
+var blueMapVersionPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$`)
+
+// WebConfig holds optional overrides for the generated web page metadata.
+// Nil fields leave the corresponding value unspecified.
+type WebConfig struct {
+	Title       *string `toml:"title"`
+	Description *string `toml:"description"`
+}
 
 // ServerConfig represents the TOML config for a single server directory.
 type ServerConfig struct {
-	ServerID            string `toml:"server_id"`
-	ServerType          string `toml:"server_type"`
-	WorldName           string `toml:"world_name"`
-	Name                string `toml:"name"`
-	MinecraftVersion    string `toml:"mc_version"`
-	BlueMapVersion      string `toml:"bluemap_version"`
-	DownloadMode        string `toml:"download_mode"`        // "auto" (default) | "parallel" | "single"
-	DownloadConnections int    `toml:"download_connections"` // 0 = auto (scale by file size) | 1-32 = fixed count
+	ServerID            string    `toml:"server_id"`
+	ServerType          string    `toml:"server_type"`
+	WorldName           string    `toml:"world_name"`
+	Name                string    `toml:"name"`
+	MinecraftVersion    string    `toml:"mc_version"`
+	BlueMapVersion      string    `toml:"bluemap_version"`
+	DownloadMode        string    `toml:"download_mode"`        // "auto" (default) | "parallel" | "single"
+	DownloadConnections int       `toml:"download_connections"` // 0 = auto (scale by file size) | 1-32 = fixed count
+	VersionCheck        string    `toml:"version_check"`
+	WebSync             string    `toml:"web_sync"`
+	Web                 WebConfig `toml:"web"`
 }
 
 // ResolveDownloadMode returns the effective download mode, defaulting to
@@ -46,19 +72,34 @@ func (c *ServerConfig) ResolveDownloadConnections() int {
 	return c.DownloadConnections
 }
 
+// ResolveVersionCheck returns the effective version check mode.
+func (c *ServerConfig) ResolveVersionCheck() string {
+	if c.VersionCheck == "" {
+		return VersionCheckStrict
+	}
+	return c.VersionCheck
+}
+
+// ResolveWebSync returns the effective web sync mode.
+func (c *ServerConfig) ResolveWebSync() string {
+	if c.WebSync == "" {
+		return WebSyncAuto
+	}
+	return c.WebSync
+}
+
 // ResolveWorlds returns the list of world folder names to extract from the
 // backup, derived from ServerType and WorldName.
 //
-// For vanilla servers, dimensions are stored as subdirectories within a single
-// world folder (world/DIM-1, world/DIM1), so only one folder is needed.
+// The vanilla layout stores dimensions under a single world folder
+// (world/DIM-1, world/DIM1).
 //
-// For plugin servers (Bukkit/Spigot/Paper), each dimension is a separate
-// top-level folder (world, world_nether, world_the_end).
+// The plugin layout keeps separate folders (world, world_nether, world_the_end).
+// Spigot 26.1+ still uses these folders, with dimensions/ paths inside them.
 //
-// For unified servers (Minecraft 26.1+, vanilla and plugin alike), every
-// dimension lives under a single world folder at
+// The unified layout stores every dimension under a single folder at
 // world/dimensions/<namespace>/<dimension> (e.g.
-// world/dimensions/minecraft/the_nether), so only one folder is needed.
+// world/dimensions/minecraft/the_nether).
 func (c *ServerConfig) ResolveWorlds() []string {
 	name := c.WorldName
 	if name == "" {
@@ -79,23 +120,32 @@ func (c *ServerConfig) ResolveWorlds() []string {
 	}
 }
 
-// LoadedServer holds a parsed config along with its directory path.
+// LoadedServer holds a parsed config, its directory path, and any warnings.
 type LoadedServer struct {
-	Dir    string
-	Config ServerConfig
+	Dir      string
+	Config   ServerConfig
+	Warnings []string
 }
 
 // Load reads and validates a single config.toml from the given directory.
 func Load(dir string) (LoadedServer, error) {
 	configPath := filepath.Join(dir, "config.toml")
 
-	var cfg ServerConfig
-	if _, err := toml.DecodeFile(configPath, &cfg); err != nil {
+	cfg := ServerConfig{
+		VersionCheck: VersionCheckStrict,
+		WebSync:      WebSyncAuto,
+	}
+	metadata, err := toml.DecodeFile(configPath, &cfg)
+	if err != nil {
 		return LoadedServer{}, fmt.Errorf("parsing %s: %w", configPath, err)
 	}
 
-	if cfg.ServerID == "" {
+	if strings.TrimSpace(cfg.ServerID) == "" {
 		return LoadedServer{}, fmt.Errorf("%s: server_id is required", configPath)
+	}
+	if cfg.ServerID == "." || cfg.ServerID == ".." ||
+		strings.ContainsAny(cfg.ServerID, `/\%?#`) || strings.ContainsFunc(cfg.ServerID, unicode.IsControl) {
+		return LoadedServer{}, fmt.Errorf("%s: server_id must be a single URL path segment, got %q", configPath, cfg.ServerID)
 	}
 	if cfg.ServerType == "" {
 		return LoadedServer{}, fmt.Errorf("%s: server_type is required (\"vanilla\", \"plugin\", or \"unified\")", configPath)
@@ -106,12 +156,25 @@ func Load(dir string) (LoadedServer, error) {
 	if cfg.WorldName == "" {
 		return LoadedServer{}, fmt.Errorf("%s: world_name is required", configPath)
 	}
-	if cfg.MinecraftVersion == "" {
+	if !validWorldName(cfg.WorldName) {
+		return LoadedServer{}, fmt.Errorf("%s: world_name must be a relative path without dot components, backslashes, or control characters, got %q",
+			configPath, cfg.WorldName)
+	}
+	cfg.WorldName = strings.TrimRight(cfg.WorldName, "/")
+	if strings.TrimSpace(cfg.MinecraftVersion) == "" {
 		return LoadedServer{}, fmt.Errorf("%s: mc_version is required", configPath)
+	}
+	if strings.ContainsFunc(cfg.MinecraftVersion, unicode.IsControl) {
+		return LoadedServer{}, fmt.Errorf("%s: mc_version must not contain control characters, got %q", configPath, cfg.MinecraftVersion)
 	}
 	if cfg.BlueMapVersion == "" {
 		return LoadedServer{}, fmt.Errorf("%s: bluemap_version is required", configPath)
 	}
+	blueMapVersion := strings.TrimPrefix(cfg.BlueMapVersion, "v")
+	if !blueMapVersionPattern.MatchString(blueMapVersion) {
+		return LoadedServer{}, fmt.Errorf("%s: invalid bluemap_version %q", configPath, cfg.BlueMapVersion)
+	}
+	cfg.BlueMapVersion = blueMapVersion
 	if cfg.DownloadMode != "" &&
 		cfg.DownloadMode != DownloadModeAuto &&
 		cfg.DownloadMode != DownloadModeParallel &&
@@ -125,13 +188,41 @@ func Load(dir string) (LoadedServer, error) {
 			"%s: download_connections must be between 0 and 32, got %d",
 			configPath, cfg.DownloadConnections)
 	}
+	if cfg.VersionCheck != VersionCheckStrict && cfg.VersionCheck != VersionCheckOff {
+		return LoadedServer{}, fmt.Errorf("%s: version_check must be %q or %q, got %q",
+			configPath, VersionCheckStrict, VersionCheckOff, cfg.VersionCheck)
+	}
+	if cfg.WebSync != WebSyncAuto && cfg.WebSync != WebSyncOff {
+		return LoadedServer{}, fmt.Errorf("%s: web_sync must be %q or %q, got %q",
+			configPath, WebSyncAuto, WebSyncOff, cfg.WebSync)
+	}
 
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return LoadedServer{}, fmt.Errorf("resolving path %s: %w", dir, err)
 	}
 
-	return LoadedServer{Dir: absDir, Config: cfg}, nil
+	var warnings []string
+	for _, key := range metadata.Undecoded() {
+		warnings = append(warnings, fmt.Sprintf("unknown config key %s", key))
+	}
+
+	return LoadedServer{Dir: absDir, Config: cfg, Warnings: warnings}, nil
+}
+
+func validWorldName(name string) bool {
+	// World paths use forward slashes, regardless of the host OS.
+	hasDrive := len(name) >= 2 && name[1] == ':' &&
+		('A' <= name[0] && name[0] <= 'Z' || 'a' <= name[0] && name[0] <= 'z')
+	if path.IsAbs(name) || hasDrive || strings.ContainsRune(name, '\\') || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	for component := range strings.SplitSeq(name, "/") {
+		if component == "." || component == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // LoadAll scans the given base directory for subdirectories containing a
