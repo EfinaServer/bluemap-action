@@ -35,36 +35,64 @@ on:
         type: string
         default: "."
 
+permissions: {}
+
+concurrency:
+  group: bluemap-maps-${{ inputs.server-directory }}
+  cancel-in-progress: false
+
 jobs:
   refresh-cache:
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
     steps:
       - name: Compute cache label
         id: cache-label
+        env:
+          SERVER_DIR: ${{ inputs.server-directory }}
+          REPO_NAME: ${{ github.event.repository.name }}
         run: |
-          dir="${{ inputs.server-directory }}"
-          if [ "$dir" = "." ] || [ -z "$dir" ]; then
-            label="${{ github.event.repository.name }}"
+          if [[ "$SERVER_DIR" == /* || "/$SERVER_DIR/" == */../* || "$SERVER_DIR" == *[$'\r\n']* ]]; then
+            echo "::error::Expected a relative server-directory inside the workspace."
+            exit 1
+          fi
+          if [[ "$SERVER_DIR" == "." || -z "$SERVER_DIR" ]]; then
+            label="$REPO_NAME"
           else
-            label="$(echo "$dir" | sed 's:/*$::' | tr '/' '-')"
+            label="$(printf '%s' "$SERVER_DIR" | sed 's:/*$::' | tr '/' '-')"
           fi
           echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "Cache label: $label"
 
-      - name: Restore and re-save web/maps cache
-        id: cache
-        uses: actions/cache@v6
+      - name: Restore web/maps cache
+        id: restore
+        uses: actions/cache/restore@v6
         with:
           path: ${{ inputs.server-directory }}/web/maps
-          key: bluemap-maps-${{ steps.cache-label.outputs.label }}-refresh-${{ github.run_id }}
+          key: bluemap-maps-${{ steps.cache-label.outputs.label }}-refresh-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bluemap-maps-${{ steps.cache-label.outputs.label }}-
 
-      - name: Report cache status
+      - name: Check restored cache
+        id: check
+        env:
+          SERVER_DIR: ${{ inputs.server-directory }}
+          MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+          PRIMARY: ${{ steps.restore.outputs.cache-primary-key }}
         run: |
-          if [ "${{ steps.cache.outputs.cache-hit }}" = "true" ] || [ -n "${{ steps.cache.outputs.cache-matched-key }}" ]; then
-            echo "Cache restored — matched: ${{ steps.cache.outputs.cache-matched-key }}"
-            echo "Re-saving under new key to reset 7-day eviction timer."
-          else
+          maps="$SERVER_DIR/web/maps"
+          if [[ -z "$MATCHED" ]]; then
             echo "::warning::No existing cache found to refresh. A full render will be needed on the next build."
+          elif [[ ! -d "$maps" || -z "$(find "$maps" -type f -print -quit)" ]]; then
+            echo "::warning::Restored cache contains no map files. Skipping refresh."
+          elif [[ "$MATCHED" != "$PRIMARY" ]]; then
+            echo "Cache restored — matched: $MATCHED"
+            echo "save=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Re-save web/maps cache
+        if: steps.check.outputs.save == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ inputs.server-directory }}/web/maps
+          key: ${{ steps.restore.outputs.cache-primary-key }}

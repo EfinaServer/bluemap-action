@@ -9,7 +9,7 @@ on:
         type: string
         default: "blacksmith-2vcpu-ubuntu-2404"
       runs-on-cache-miss:
-        description: "Runner when no cache (larger machine for full render)"
+        description: "Runner for a cache miss or forced render"
         required: false
         type: string
         default: "blacksmith-8vcpu-ubuntu-2404"
@@ -28,6 +28,16 @@ on:
         required: false
         type: string
         default: "25"
+      force-render:
+        description: "Force a full render (manual dispatch only)"
+        required: false
+        type: boolean
+        default: false
+      force-maps:
+        description: "Comma-separated map IDs to render with force-render (default: all maps)"
+        required: false
+        type: string
+        default: ""
       deploy-to-netlify:
         description: "Whether to deploy the rendered output to Netlify"
         required: false
@@ -48,21 +58,37 @@ on:
         description: "Netlify authentication token (required if deploy-to-netlify is true)"
         required: false
 
+permissions:
+  contents: read
+
+concurrency:
+  group: bluemap-maps-${{ inputs.server-directory }}
+  cancel-in-progress: false
+
 jobs:
   check-cache:
+    permissions: {}
     runs-on: ${{ inputs.runs-on-cache-hit }}
+    timeout-minutes: 5
     outputs:
       runner: ${{ steps.select-runner.outputs.runner }}
+      force: ${{ steps.select-runner.outputs.force }}
       cache-label: ${{ steps.cache-label.outputs.label }}
     steps:
       - name: Compute cache label
         id: cache-label
+        env:
+          SERVER_DIR: ${{ inputs.server-directory }}
+          REPO_NAME: ${{ github.event.repository.name }}
         run: |
-          dir="${{ inputs.server-directory }}"
-          if [ "$dir" = "." ] || [ -z "$dir" ]; then
-            label="${{ github.event.repository.name }}"
+          if [[ "$SERVER_DIR" == /* || "/$SERVER_DIR/" == */../* || "$SERVER_DIR" == *[$'\r\n']* ]]; then
+            echo "::error::Expected a relative server-directory inside the workspace."
+            exit 1
+          fi
+          if [[ "$SERVER_DIR" == "." || -z "$SERVER_DIR" ]]; then
+            label="$REPO_NAME"
           else
-            label="$(echo "$dir" | sed 's:/*$::' | tr '/' '-')"
+            label="$(printf '%s' "$SERVER_DIR" | sed 's:/*$::' | tr '/' '-')"
           fi
           echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "Cache label: $label"
@@ -79,24 +105,49 @@ jobs:
 
       - name: Select runner
         id: select-runner
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUEST_FORCE: ${{ inputs.force-render }}
+          FORCE_MAPS: ${{ inputs.force-maps }}
+          MATCHED: ${{ steps.cache-check.outputs.cache-matched-key }}
+          SMALL: ${{ inputs.runs-on-cache-hit }}
+          LARGE: ${{ inputs.runs-on-cache-miss }}
         run: |
-          if [ "${{ steps.cache-check.outputs.cache-hit }}" = "true" ]; then
+          force=false
+          if [[ "$EVENT_NAME" == workflow_dispatch && "$REQUEST_FORCE" == true ]]; then
+            force=true
+          elif [[ "$REQUEST_FORCE" == true ]]; then
+            echo "::warning::Ignoring force-render outside workflow_dispatch."
+          fi
+          if [[ -n "$FORCE_MAPS" && "$force" != true ]]; then
+            echo "::warning::Ignoring force-maps because force-render is disabled."
+          fi
+
+          if [[ "$force" == true ]]; then
+            echo "Forced render — using larger runner"
+            runner="$LARGE"
+          elif [[ -n "$MATCHED" ]]; then
             echo "Cache found — using smaller runner"
-            echo "runner=${{ inputs.runs-on-cache-hit }}" >> "$GITHUB_OUTPUT"
+            runner="$SMALL"
           else
             echo "No cache — using larger runner"
-            echo "runner=${{ inputs.runs-on-cache-miss }}" >> "$GITHUB_OUTPUT"
+            runner="$LARGE"
           fi
+          [[ -n "$runner" && "$runner" != *[$'\r\n']* ]] || exit 1
+          printf 'runner=%s\nforce=%s\n' "$runner" "$force" >> "$GITHUB_OUTPUT"
 
   build-map:
     needs: check-cache
     runs-on: ${{ needs.check-cache.outputs.runner }}
+    timeout-minutes: 360
     steps:
       - name: Checkout caller repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: ${{ inputs.java-version }}
@@ -120,19 +171,52 @@ jobs:
           chmod +x /usr/local/bin/bluemap-action-linux-amd64
           mv /usr/local/bin/bluemap-action-linux-amd64 /usr/local/bin/bluemap-action
 
+      - name: Check requested CLI flags
+        if: needs.check-cache.outputs.force == 'true'
+        env:
+          FORCE_MAPS: ${{ inputs.force-maps }}
+        run: |
+          if ! help_text="$(bluemap-action -h 2>&1)"; then
+            echo "::error::Unable to check bluemap-action flags."
+            exit 1
+          fi
+          flags=(-force-render)
+          if [[ -n "$FORCE_MAPS" ]]; then
+            flags+=(-force-maps)
+          fi
+          for flag in "${flags[@]}"; do
+            if ! grep -Eq "^[[:space:]]*$flag([[:space:]]|$)" <<< "$help_text"; then
+              echo "::error::This bluemap-action release does not support $flag. Select a compatible release."
+              exit 1
+            fi
+          done
+
+      # The combined action saves in its post step only after a successful job.
       - name: Restore web/maps cache
         uses: actions/cache@v6
         with:
           path: ${{ inputs.server-directory }}/web/maps
-          key: bluemap-maps-${{ needs.check-cache.outputs.cache-label }}-${{ github.run_id }}
+          key: bluemap-maps-${{ needs.check-cache.outputs.cache-label }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bluemap-maps-${{ needs.check-cache.outputs.cache-label }}-
 
       - name: Build map
         env:
+          SERVER_DIR: ${{ inputs.server-directory }}
+          FORCE: ${{ needs.check-cache.outputs.force }}
+          FORCE_MAPS: ${{ inputs.force-maps }}
+          GH_TOKEN: ${{ github.token }}
           PTERODACTYL_PANEL_URL: ${{ secrets.PTERODACTYL_PANEL_URL }}
           PTERODACTYL_API_KEY: ${{ secrets.PTERODACTYL_API_KEY }}
-        run: bluemap-action -dir "${{ inputs.server-directory }}"
+        run: |
+          args=(-dir "$SERVER_DIR")
+          if [[ "$FORCE" == true ]]; then
+            args+=(-force-render)
+            if [[ -n "$FORCE_MAPS" ]]; then
+              args+=(-force-maps "$FORCE_MAPS")
+            fi
+          fi
+          bluemap-action "${args[@]}"
 
       - name: Deploy to Netlify
         if: inputs.deploy-to-netlify
