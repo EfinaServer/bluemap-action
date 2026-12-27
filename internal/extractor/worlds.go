@@ -170,13 +170,15 @@ func extractWorlds(ctx context.Context, r io.Reader, result *Result) (err error)
 		if errors.Is(err, io.EOF) {
 			break
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, tar.ErrInsecurePath) {
 			return fmt.Errorf("reading tar entry: %w", err)
 		}
+		// Apply our selection rules even when tar reports ErrInsecurePath
+		// alongside a header. Unrelated entries must not abort extraction.
 		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
 			continue
 		}
-		if path.IsAbs(header.Name) || strings.Contains(header.Name, "\\") || strings.Contains("/"+header.Name+"/", "/../") {
+		if path.IsAbs(header.Name) || strings.ContainsAny(header.Name, "\\\x00") || strings.Contains("/"+header.Name+"/", "/../") {
 			if touchesWorld(header.Name, result.Worlds) {
 				return fmt.Errorf("invalid archive path %q", header.Name)
 			}
@@ -184,6 +186,13 @@ func extractWorlds(ctx context.Context, r io.Reader, result *Result) (err error)
 		}
 		name := path.Clean(header.Name)
 		world, rel := matchWorld(name, result.Worlds)
+		local := filepath.FromSlash(rel)
+		if world != nil && !filepath.IsLocal(local) {
+			return fmt.Errorf("invalid path %q", name)
+		}
+		if world == nil && !filepath.IsLocal(filepath.FromSlash(name)) {
+			continue
+		}
 		if header.Typeflag == tar.TypeReg && header.Size > 0 && path.Base(path.Dir(name)) == "region" && regionFile.MatchString(path.Base(name)) {
 			parent := path.Dir(path.Dir(name))
 			if !seen[parent] {
@@ -202,10 +211,6 @@ func extractWorlds(ctx context.Context, r io.Reader, result *Result) (err error)
 		}
 		if rel == marker {
 			continue
-		}
-		local, err := filepath.Localize(rel)
-		if err != nil {
-			return fmt.Errorf("invalid path %q: %w", name, err)
 		}
 		root := roots[world.Name]
 		if root == nil {

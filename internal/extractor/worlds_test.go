@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -124,7 +125,49 @@ func TestRejectUnmanagedRootsBeforeDownload(t *testing.T) {
 	}
 }
 
+func TestRejectOverlappingWorlds(t *testing.T) {
+	for _, names := range [][]string{{"world", "world/child"}, {"world/child", "world"}, {"world", "./world"}} {
+		if _, err := prepareWorlds(t.TempDir(), names); err == nil || !strings.Contains(err.Error(), "overlapping") {
+			t.Errorf("worlds %v: %v", names, err)
+		}
+	}
+}
+
+func TestExtractNonUTF8Filename(t *testing.T) {
+	name := "world/datapacks/\xb5\xd8\xcd\xbc.zip"
+	dir := t.TempDir()
+	fixture := archive(t, "world/level.dat", name)
+	_, err := DownloadAndExtractWorlds(t.Context(), serveBackup(t, fixture), dir, []string{"world"}, DownloadOptions{Mode: "single"})
+	if err != nil {
+		probe := filepath.Join(t.TempDir(), filepath.Base(name))
+		probeErr := os.WriteFile(probe, []byte("probe"), 0600)
+		var pathErr *os.PathError
+		if probeErr != nil && errors.As(err, &pathErr) && errors.Is(probeErr, pathErr.Err) {
+			t.Skipf("filesystem rejects this byte sequence: %v", probeErr)
+		}
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || string(data) != "data" {
+		t.Fatalf("non-UTF-8 file: %q, %v", data, err)
+	}
+}
+
+func TestRejectWindowsReservedPaths(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows path semantics")
+	}
+	for _, name := range []string{"world/aux.dat", "world/NUL/ignored", "world/nested/C:drive"} {
+		data := archive(t, "world/level.dat", name)
+		_, err := DownloadAndExtractWorlds(t.Context(), serveBackup(t, data), t.TempDir(), []string{"world"}, DownloadOptions{Mode: "single"})
+		if err == nil || !strings.Contains(err.Error(), "invalid path") {
+			t.Errorf("reserved name %q: %v", name, err)
+		}
+	}
+}
+
 func TestInvalidPathsOnlyFailSelectedWorlds(t *testing.T) {
+	t.Setenv("GODEBUG", "tarinsecurepath=0")
 	for _, name := range []string{"saves/world/bad\\file", "./saves//world/../other", "saves\\world\\file", "/saves/world/file", "other/../saves/world/file"} {
 		data := archive(t, "saves/world/level.dat", name)
 		_, err := DownloadAndExtractWorlds(t.Context(), serveBackup(t, data), t.TempDir(), []string{"saves/world"}, DownloadOptions{Mode: "single"})
@@ -140,7 +183,7 @@ func TestInvalidPathsOnlyFailSelectedWorlds(t *testing.T) {
 }
 
 func TestRejectInvalidArchives(t *testing.T) {
-	for _, names := range [][]string{{"other/level.dat"}, {"world/"}, {"world"}, {"world/level.dat", "./world/level.dat"}, {"world/../config/invalid"}, {"world/.bluemap-action"}} {
+	for _, names := range [][]string{{"other/level.dat"}, {"world/"}, {"world"}, {"world/level.dat", "./world/level.dat"}, {"world/level.dat", "world/../config/invalid"}, {"world/.bluemap-action"}} {
 		t.Run(names[0], func(t *testing.T) {
 			dir := t.TempDir()
 			_, err := DownloadAndExtractWorlds(t.Context(), serveBackup(t, archive(t, names...)), dir, []string{"world"}, DownloadOptions{Mode: "single"})
