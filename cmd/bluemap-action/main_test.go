@@ -22,7 +22,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	for _, tc := range []string{"success", "download error", "no primary", "render error", "missing credentials"} {
+	for _, tc := range []string{"success", "download error", "no primary", "render error", "missing credentials", "invalid maps", "checks off"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			write := func(name, data string) {
@@ -31,18 +31,26 @@ func TestRun(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			write("config.toml", `server_id = "demo"
+			cfg := `server_id = "demo"
 server_type = "plugin"
 world_name = "world"
 mc_version = "1.21.11"
 bluemap_version = "5.31"
 download_mode = "single"
 unknown = "warn"
-`)
+`
+			if tc == "checks off" {
+				cfg = strings.Replace(cfg, "1.21.11", "26.5", 1) + "version_check = \"off\"\n"
+			}
+			write("config.toml", cfg)
 			if err := os.MkdirAll(filepath.Join(dir, "config/maps"), 0755); err != nil {
 				t.Fatal(err)
 			}
 			write("config/maps/demo.conf", "name: \"Static\"")
+			if tc == "invalid maps" {
+				write("config/maps/first.conf", "world: \"\"")
+				write("config/maps/second.conf", "world: \"\"")
+			}
 			web := zipFiles(t, map[string]string{
 				"index.html":           `<script src="./assets/index-test.js"></script>`,
 				"assets/index-test.js": `".prbm" "/textures.json"`,
@@ -118,7 +126,7 @@ unknown = "warn"
 					t.Fatalf("wrong selection: %+v", options.Maps)
 				}
 				rendered = true
-				if server != dir || mc != "1.21.11" || jar != filepath.Join(dir, bluemap.CLIJarName("5.31")) {
+				if server != dir || !strings.Contains(cfg, "mc_version = \""+mc+"\"") || jar != filepath.Join(dir, bluemap.CLIJarName("5.31")) {
 					t.Errorf("bad render args %q %q %q", jar, server, mc)
 				}
 				for _, file := range []string{"world/level.dat", "web/lang/en.conf", "web/netlify.toml", "web/index.html"} {
@@ -134,7 +142,8 @@ unknown = "warn"
 				return time.Second, []string{"monitor warning"}, nil
 			}
 			err := run(t.Context(), opts)
-			if (err == nil) != (tc == "success") || rendered != (tc == "success" || tc == "render error") {
+			success := tc == "success" || tc == "checks off"
+			if (err == nil) != success || rendered != (success || tc == "render error") {
 				t.Fatalf("render called: %v, error: %v", rendered, err)
 			}
 			b, readErr := os.ReadFile(opts.summaryPath)
@@ -142,6 +151,19 @@ unknown = "warn"
 				t.Fatal(readErr)
 			}
 			summary := string(b)
+			if tc == "checks off" {
+				for _, msg := range []string{"Version checks are disabled", "unsupported Minecraft version", "older than"} {
+					if !strings.Contains(summary, msg) {
+						t.Errorf("missing warning %q: %s", msg, summary)
+					}
+				}
+				if strings.Contains(summary, "skipping jar verification") {
+					t.Error("digest verification was disabled")
+				}
+			}
+			if tc == "invalid maps" && (!strings.Contains(summary, "first.conf") || !strings.Contains(summary, "second.conf")) {
+				t.Errorf("missing map errors: %s", summary)
+			}
 			if !strings.Contains(log.String(), "Notices:") || strings.Contains(summary+log.String(), "token=secret") {
 				t.Errorf("log %s summary %s", log.String(), summary)
 			}
@@ -149,7 +171,7 @@ unknown = "warn"
 				t.Fatalf("missing HTTP status: %v", err)
 			}
 			if err != nil {
-				if !strings.Contains(log.String(), "::error") || !strings.Contains(summary, err.Error()) || !strings.Contains(summary, "Rendered At** | N/A") || !strings.Contains(summary, "File Count** | N/A") {
+				if !strings.Contains(log.String(), "::error") || !strings.Contains(summary, cell(err.Error())) || !strings.Contains(summary, "Rendered At** | N/A") || !strings.Contains(summary, "File Count** | N/A") {
 					t.Errorf("failure log %s summary %s", log.String(), summary)
 				}
 			}

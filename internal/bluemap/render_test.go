@@ -155,3 +155,36 @@ func TestMissingRootExcludedFromExpectedMaps(t *testing.T) {
 		t.Fatalf("%v, %v", err, warnings)
 	}
 }
+
+func TestMonitorDrainsWithStalledOutput(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m := newMonitor(RenderOptions{Maps: []mapcheck.Map{{ID: "missing"}}}, cancel)
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	out, stderr := m.stream(writer), m.stream(io.Discard)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		block := bytes.Repeat([]byte("x"), 32<<10)
+		for range 300 {
+			out.Write(block)
+		}
+		io.WriteString(out, "\n[17:14:42 INFO] Start up")
+		io.WriteString(stderr, "[17:14:42 WARNING] could not load world\n")
+		io.WriteString(out, "dating 0 maps ...\n")
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stalled terminal blocked the monitor")
+	}
+	reader.Close()
+	out.finish()
+	stderr.finish()
+	warnings, err := m.result()
+	if ctx.Err() == nil || len(warnings) != 1 || err == nil || !strings.Contains(err.Error(), "could not load world") {
+		t.Fatalf("cancelled=%v err=%v warnings=%v", ctx.Err(), err, warnings)
+	}
+}
