@@ -1,0 +1,79 @@
+blockTooltip.block en zh-CN zh-TW zh-HK
+blockTooltip.chunk en zh-CN zh-TW zh-HK
+blockTooltip.clipboard en
+blockTooltip.light.block en zh-CN zh-TW zh-HK
+blockTooltip.light.light en zh-CN zh-TW zh-HK
+blockTooltip.light.sun en zh-CN zh-TW zh-HK
+blockTooltip.position en zh-CN zh-TW zh-HK
+blockTooltip.region.file en zh-CN zh-TW zh-HK
+blockTooltip.region.region en zh-CN zh-TW zh-HK
+chunkBorders.button en zh-CN zh-TW
+compass.tooltip en zh-CN zh-TW zh-HK
+controls.flatView.button en zh-CN zh-TW zh-HK
+controls.flatView.tooltip en zh-CN zh-TW zh-HK
+controls.freeFlight.button en zh-CN zh-TW zh-HK
+controls.freeFlight.tooltip en zh-CN zh-TW zh-HK
+controls.perspective.button en zh-CN zh-TW zh-HK
+controls.perspective.tooltip en zh-CN zh-TW zh-HK
+controls.title en zh-CN zh-TW zh-HK
+debug.button en zh-CN zh-TW zh-HK
+freeFlightControls.invertMouseY en zh-CN zh-TW zh-HK
+freeFlightControls.mouseSensitivity en zh-CN zh-TW zh-HK
+freeFlightControls.title en zh-CN zh-TW zh-HK
+goFullscreen.button en zh-CN zh-TW zh-HK
+info.button en zh-CN zh-TW zh-HK
+info.content en zh-CN zh-TW zh-HK
+info.title en zh-CN zh-TW zh-HK
+language.title en zh-CN zh-TW zh-HK
+lighting.ambientLight en zh-CN zh-TW zh-HK
+lighting.dayNightSwitch.tooltip en zh-CN zh-TW zh-HK
+lighting.sunlight en zh-CN zh-TW zh-HK
+lighting.title en zh-CN zh-TW zh-HK
+map.errored en zh-CN zh-TW
+map.loading en zh-CN zh-TW
+map.unloaded en zh-CN zh-TW
+mapControls.showZoomButtons en zh-CN zh-TW
+mapControls.title en zh-CN zh-TW
+maps.button en zh-CN zh-TW zh-HK
+maps.title en zh-CN zh-TW zh-HK
+maps.tooltip en zh-CN zh-TW zh-HK
+markers.button en zh-CN zh-TW zh-HK
+markers.followPlayerTitle en zh-CN zh-TW
+markers.marker en zh-CN zh-TW zh-HK
+markers.markerSet en zh-CN zh-TW zh-HK
+markers.searchPlaceholder en zh-CN zh-TW
+markers.sort.by.default en zh-CN zh-TW
+markers.sort.by.distance en zh-CN zh-TW
+markers.sort.by.label en zh-CN zh-TW
+markers.sort.title en zh-CN zh-TW
+markers.title en zh-CN zh-TW zh-HK
+markers.tooltip en zh-CN zh-TW zh-HK
+menu.title en zh-CN zh-TW zh-HK
+menu.tooltip en zh-CN zh-TW zh-HK
+pageTitle en zh-CN zh-TW zh-HK
+players.title en zh-CN zh-TW zh-HK
+players.tooltip en zh-CN zh-TW zh-HK
+renderDistance.hiresLayer en zh-CN zh-TW zh-HK
+renderDistance.loadHiresWhileMoving en zh-CN zh-TW
+renderDistance.lowersLayer en zh-CN zh-TW zh-HK
+renderDistance.off en zh-CN zh-TW
+renderDistance.title en zh-CN zh-TW zh-HK
+resetAllSettings.button en zh-CN zh-TW zh-HK
+resetCamera.button en zh-CN zh-TW zh-HK
+resetCamera.tooltip en zh-CN zh-TW zh-HK
+resolution.high en zh-CN zh-TW zh-HK
+resolution.low en zh-CN zh-TW zh-HK
+resolution.normal en zh-CN zh-TW zh-HK
+resolution.title en zh-CN zh-TW zh-HK
+screenshot.button en zh-CN zh-TW
+screenshot.clipboard en zh-CN zh-TW
+screenshot.title en zh-CN zh-TW
+settings.button en zh-CN zh-TW zh-HK
+settings.title en zh-CN zh-TW zh-HK
+theme.contrast en zh-CN zh-TW
+theme.dark en zh-CN zh-TW zh-HK
+theme.default en zh-CN zh-TW zh-HK
+theme.light en zh-CN zh-TW zh-HK
+theme.title en zh-CN zh-TW zh-HK
+updateMap.button en zh-CN zh-TW zh-HK
+updateMap.tooltip en zh-CN zh-TW zh-HK
