@@ -40,6 +40,7 @@ type Map struct {
 	ID, File         string // File is relative to ServerDir.
 	World, Dimension string // Effective world root and namespaced dimension.
 	Status           Status
+	MissingRoot      bool // An absent world without evidence of a misplaced dimension.
 	Message          string
 }
 
@@ -163,7 +164,16 @@ func (m *Map) inspect(in Input, data []byte) (Status, string) {
 		return Broken, fmt.Sprintf("%s: empty world path resolves to %q. Set world to the intended world directory. %s", m.File, in.ServerDir, keepTiles)
 	}
 	m.World, m.Dimension = resolve(cfg)
-	return m.checkRegions(in, filepath.IsAbs(cfg.world))
+	status, message := m.checkRegions(in, filepath.IsAbs(cfg.world))
+	if status == Empty {
+		root := m.World
+		if !filepath.IsAbs(root) {
+			root = filepath.Join(in.ServerDir, root)
+		}
+		_, err := os.Stat(root)
+		m.MissingRoot = os.IsNotExist(err)
+	}
+	return status, message
 }
 
 // ExplainEmpty applies the same checks when BlueMap skips a map at render

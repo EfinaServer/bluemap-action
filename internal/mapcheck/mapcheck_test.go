@@ -303,3 +303,15 @@ func TestAbsoluteAndUncertain(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingRootAllowance(t *testing.T) {
+	in := Input{ServerDir: t.TempDir(), WorldName: "world", ServerType: "plugin"}
+	write(t, in.ServerDir, "config/maps/nether.conf", "world: world_nether\ndimension: the_nether")
+	if m := check(t, in).Maps[0]; m.Status != Empty || !m.MissingRoot {
+		t.Fatalf("missing root: %+v", m)
+	}
+	write(t, in.ServerDir, "world_nether/level.dat", "placeholder")
+	if m := check(t, in).Maps[0]; m.Status != Empty || m.MissingRoot {
+		t.Fatalf("existing root: %+v", m)
+	}
+}
