@@ -76,6 +76,9 @@ func main() {
 	if errors.Is(err, flag.ErrHelp) {
 		return
 	}
+	if err == nil && flags.NArg() > 0 {
+		err = fmt.Errorf("unexpected arguments: %q", flags.Args())
+	}
 
 	opts := runOptions{
 		force:       *force,

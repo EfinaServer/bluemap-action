@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +21,35 @@ import (
 	"github.com/EfinaServer/bluemap-action/internal/bluemap"
 	"github.com/EfinaServer/bluemap-action/internal/notice"
 )
+
+func TestCLIArgs(t *testing.T) {
+	if len(os.Args) > 2 && os.Args[2] == "--" {
+		os.Args = append(os.Args[:1], os.Args[3:]...)
+		main()
+		return
+	}
+	for _, tc := range []struct {
+		args []string
+		exit int
+		want []string
+	}{
+		{[]string{"-force-render", "false", "-force-maps", "nether"}, 2, []string{"unexpected", "false", "-force-maps", "nether"}},
+		{[]string{"-dir", "demo", "extra"}, 2, []string{"unexpected", "extra"}},
+		{[]string{"-h"}, 0, []string{"  -force-maps ", "  -force-render\n"}},
+	} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCLIArgs$", "--"}, tc.args...)...)
+		cmd.Env = []string{}
+		b, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.exit {
+			t.Errorf("%q: %v, %s", tc.args, err, b)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(string(b), want) {
+				t.Errorf("%q: missing %q in %s", tc.args, want, b)
+			}
+		}
+	}
+}
 
 func TestRun(t *testing.T) {
 	for _, tc := range []string{"success", "download error", "no primary", "render error", "missing credentials", "invalid maps", "checks off"} {
