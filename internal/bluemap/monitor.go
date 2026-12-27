@@ -50,17 +50,23 @@ type logStream struct {
 	m                 *monitor
 	line              []byte
 	overflow, warning bool
-	queue             chan []byte
+	outputMu          sync.Mutex
+	pending           []byte
+	ready             chan struct{}
 	done              chan error
 	dropped           bool
 }
 
-// Drain Java even if a terminal stops reading. Queue at most 128 os/exec
-// copy buffers per stream, and report any output lost to a stalled sink.
+// Drain Java even if a terminal stops reading. Bound the backlog by bytes,
+// so bursts of short writes don't overflow a queue of individual lines.
 func (m *monitor) stream(dst io.Writer) *logStream {
-	s := &logStream{m: m, queue: make(chan []byte, 128), done: make(chan error, 1)}
+	s := &logStream{m: m, ready: make(chan struct{}, 1), done: make(chan error, 1)}
 	go func() {
-		for chunk := range s.queue {
+		for range s.ready {
+			s.outputMu.Lock()
+			chunk := s.pending
+			s.pending = nil
+			s.outputMu.Unlock()
 			if _, err := dst.Write(chunk); err != nil {
 				s.done <- err
 				return
@@ -73,11 +79,17 @@ func (m *monitor) stream(dst io.Writer) *logStream {
 
 func (s *logStream) Write(p []byte) (int, error) {
 	n := len(p)
-	select {
-	case s.queue <- bytes.Clone(p):
-	default:
+	s.outputMu.Lock()
+	if len(s.pending)+n > 4<<20 {
 		s.dropped = true
+	} else {
+		s.pending = append(s.pending, p...)
+		select {
+		case s.ready <- struct{}{}:
+		default:
+		}
 	}
+	s.outputMu.Unlock()
 	for len(p) > 0 {
 		i := bytes.IndexAny(p, "\r\n")
 		if i < 0 {
@@ -100,7 +112,7 @@ func (s *logStream) Write(p []byte) (int, error) {
 
 func (s *logStream) finish() {
 	s.flush()
-	close(s.queue)
+	close(s.ready)
 	select {
 	case err := <-s.done:
 		s.dropped = s.dropped || err != nil
