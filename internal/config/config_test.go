@@ -156,7 +156,7 @@ func TestLoadVersionAndWorldNames(t *testing.T) {
 		t.Run(mcVersion, func(t *testing.T) {
 			data := `server_id = "test-server"
 server_type = "plugin"
-world_name = "backup/My 世界"
+world_name = "backup/My 世界///"
 bluemap_version = "v5.32-beta.1"
 mc_version = "` + mcVersion + `"
 `
@@ -169,6 +169,9 @@ mc_version = "` + mcVersion + `"
 				t.Errorf("unexpected versions: Minecraft=%q, BlueMap=%q", cfg.MinecraftVersion, cfg.BlueMapVersion)
 			}
 			want := []string{"backup/My 世界", "backup/My 世界_nether", "backup/My 世界_the_end"}
+			if cfg.WorldName != want[0] {
+				t.Errorf("world_name = %q, want %q", cfg.WorldName, want[0])
+			}
 			if worlds := cfg.ResolveWorlds(); !slices.Equal(worlds, want) {
 				t.Errorf("worlds = %v, want %v", worlds, want)
 			}

@@ -160,6 +160,7 @@ func Load(dir string) (LoadedServer, error) {
 		return LoadedServer{}, fmt.Errorf("%s: world_name must be a relative path without dot components, backslashes, or control characters, got %q",
 			configPath, cfg.WorldName)
 	}
+	cfg.WorldName = strings.TrimRight(cfg.WorldName, "/")
 	if strings.TrimSpace(cfg.MinecraftVersion) == "" {
 		return LoadedServer{}, fmt.Errorf("%s: mc_version is required", configPath)
 	}
