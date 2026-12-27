@@ -36,11 +36,54 @@ func TestCleanAllWorlds(t *testing.T) {
 	}
 }
 
+func TestCleanPreviouslyExtractedSplitWorlds(t *testing.T) {
+	for _, unmanaged := range []string{"", "directory", "nonempty marker", "symlink"} {
+		t.Run("unmanaged="+unmanaged, func(t *testing.T) {
+			dir := t.TempDir()
+			const world = "saves/world"
+			const nether = world + "_nether"
+			const end = world + "_the_end"
+			first := archive(t, world+"/level.dat", nether+"/DIM-1/region/r.0.0.mca", end+"/DIM1/region/r.0.0.mca")
+			_, err := DownloadAndExtractWorlds(t.Context(), serveBackup(t, first), dir, []string{world, nether, end}, DownloadOptions{Mode: "single"})
+			check(t, err)
+			endDir := filepath.Join(dir, end)
+			endMarker := filepath.Join(endDir, marker)
+			kept := filepath.Join(endDir, "DIM1/region/r.0.0.mca")
+			switch unmanaged {
+			case "directory":
+				check(t, os.Remove(endMarker))
+			case "nonempty marker":
+				check(t, os.WriteFile(endMarker, []byte("not owned"), 0600))
+			case "symlink":
+				target := filepath.Join(t.TempDir(), "world")
+				check(t, os.Rename(endDir, target))
+				check(t, os.Symlink(target, endDir))
+			}
+			second := archive(t, world+"/dimensions/minecraft/overworld/region/r.0.0.mca")
+			_, err = DownloadAndExtractWorlds(t.Context(), serveBackup(t, second), dir, []string{world}, DownloadOptions{Mode: "single"})
+			check(t, err)
+			if _, err := os.Lstat(filepath.Join(dir, nether)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("stale Nether: %v", err)
+			}
+			if unmanaged == "" {
+				if _, err := os.Lstat(endDir); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("stale End: %v", err)
+				}
+			} else {
+				data, err := os.ReadFile(kept)
+				if err != nil || string(data) != "data" {
+					t.Errorf("unmanaged End: %q, %v", data, err)
+				}
+			}
+		})
+	}
+}
+
 func TestRejectUnmanagedRootsBeforeDownload(t *testing.T) {
 	var calls atomic.Int32
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
 	defer s.Close()
-	for _, kind := range []string{"directory", "symlink", "file", "linked marker", "linked parent"} {
+	for _, kind := range []string{"directory", "symlink", "file", "linked marker", "nonempty marker", "linked parent"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
 			other := t.TempDir()
@@ -56,6 +99,9 @@ func TestRejectUnmanagedRootsBeforeDownload(t *testing.T) {
 			case "linked marker":
 				check(t, os.Mkdir(target, 0755))
 				check(t, os.Symlink(filepath.Join(other, "data"), filepath.Join(target, ".bluemap-action")))
+			case "nonempty marker":
+				check(t, os.Mkdir(target, 0755))
+				check(t, os.WriteFile(filepath.Join(target, marker), []byte("keep"), 0600))
 			case "linked parent":
 				check(t, os.Symlink(other, target))
 				name = "world/nested"

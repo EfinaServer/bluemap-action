@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -55,8 +56,7 @@ func prepareWorlds(outputDir string, names []string) ([]WorldResult, error) {
 		}
 		dir := filepath.Join(base, filepath.FromSlash(name))
 		for _, w := range worlds {
-			a, b := path.Clean(name)+"/", path.Clean(w.Name)+"/"
-			if strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
+			if pathsOverlap(name, w.Name) {
 				return nil, fmt.Errorf("overlapping world paths %q and %q", w.Name, name)
 			}
 		}
@@ -69,12 +69,30 @@ func prepareWorlds(outputDir string, names []string) ([]WorldResult, error) {
 			remove = append(remove, dir)
 		}
 	}
+	baseWorld := path.Clean(names[0])
+	for _, name := range []string{baseWorld + "_nether", baseWorld + "_the_end"} {
+		if slices.ContainsFunc(worlds, func(w WorldResult) bool {
+			return pathsOverlap(name, w.Name)
+		}) {
+			continue
+		}
+		// An unselected directory is optional. Leave it alone unless its
+		// ownership marker can be verified by the same check as selected roots.
+		if owned, _ := checkWorld(base, name); owned {
+			remove = append(remove, filepath.Join(base, filepath.FromSlash(name)))
+		}
+	}
 	for _, dir := range remove {
 		if err := os.RemoveAll(dir); err != nil {
 			return nil, fmt.Errorf("cleaning world %s: %w", dir, err)
 		}
 	}
 	return worlds, nil
+}
+
+func pathsOverlap(a, b string) bool {
+	a, b = path.Clean(a)+"/", path.Clean(b)+"/"
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }
 
 func checkWorld(base, name string) (bool, error) {
