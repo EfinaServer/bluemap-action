@@ -48,6 +48,7 @@ func TestChunkIntegrity(t *testing.T) {
 		{"ok", "bytes 0-3/8", "abcd"},
 		{"short", "bytes 0-3/8", "ab"},
 		{"long", "bytes 0-3/8", "abcdef"},
+		{"shifted", "bytes 4-7/8", "efgh"},
 		{"wrong start", "bytes 1-3/8", "abcd"},
 		{"wrong end", "bytes 0-4/8", "abcd"},
 		{"wrong total", "bytes 0-3/9", "abcd"},
@@ -56,7 +57,7 @@ func TestChunkIntegrity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Range", tc.cr)
-				w.WriteHeader(206)
+				w.WriteHeader(http.StatusPartialContent)
 				w.(http.Flusher).Flush()
 				io.WriteString(w, tc.data)
 			}))
@@ -77,7 +78,7 @@ func TestChunkIntegrity(t *testing.T) {
 }
 
 func TestArchiveIntegrity(t *testing.T) {
-	for _, mode := range []string{"single", "parallel"} {
+	for _, mode := range []string{"single", "parallel", "auto"} {
 		for _, kind := range []string{"valid", "bad CRC", "missing trailer", "half"} {
 			t.Run(mode+"/"+kind, func(t *testing.T) {
 				data := archive(t, "world/level.dat")
@@ -118,7 +119,7 @@ func TestParallelCancellation(t *testing.T) {
 		switch r.Header.Get("Range") {
 		case "bytes=0-0":
 			w.Header().Set("Content-Range", "bytes 0-0/100")
-			w.WriteHeader(206)
+			w.WriteHeader(http.StatusPartialContent)
 			w.Write([]byte{0})
 		case "bytes=0-49":
 			close(started)
@@ -134,7 +135,7 @@ func TestParallelCancellation(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Error("first request did not start")
 			}
-			http.Error(w, "unavailable", 503)
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		default:
 			t.Error("unexpected range")
 		}
