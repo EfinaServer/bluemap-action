@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -171,6 +172,89 @@ func TestProbeErrors(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "password") {
 			t.Errorf("unsafe request error: %v", err)
 		}
+	}
+}
+
+func TestFailedProbeFallback(t *testing.T) {
+	data := archive(t, "world/level.dat")
+	for _, tc := range []struct {
+		code     int
+		rangeVal string
+		fallback bool
+		reason   string
+	}{
+		{416, "", true, "416"},
+		{503, "", true, "503"},
+		{206, "bytes 0-0/*", true, "total length"},
+		{206, "malformed", true, "invalid Content-Range"},
+		{401, "", false, "401"},
+		{403, "", false, "403"},
+		{404, "", false, "404"},
+	} {
+		for _, mode := range []string{"auto", "parallel"} {
+			t.Run(fmt.Sprintf("%d/%s/%s", tc.code, tc.rangeVal, mode), func(t *testing.T) {
+				var streamed atomic.Int32
+				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Get("Range") == "" {
+						streamed.Add(1)
+						w.Write(data)
+						return
+					}
+					w.Header().Set("Content-Range", tc.rangeVal)
+					w.WriteHeader(tc.code)
+					if tc.code == 206 {
+						w.Write(data[:1])
+					}
+				}))
+				defer s.Close()
+				got, err := DownloadAndExtractWorlds(t.Context(), s.URL, t.TempDir(), []string{"world"}, DownloadOptions{Mode: mode})
+				if mode == "auto" && tc.fallback {
+					if err != nil || streamed.Load() != 1 || len(got.Worlds) != 1 || !got.Worlds[0].HasLevelDat {
+						t.Fatalf("expected single download after failed probe: %+v, %v, requests=%d", got, err, streamed.Load())
+					}
+				} else if err == nil || !strings.Contains(err.Error(), tc.reason) || streamed.Load() != 0 {
+					t.Fatalf("expected probe error without fallback: %v, requests=%d", err, streamed.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestProbeCancellationDoesNotFallBack(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(want.Error(), func(t *testing.T) {
+			var streamed atomic.Int32
+			started := make(chan struct{})
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") == "" {
+					streamed.Add(1)
+					w.WriteHeader(500)
+					return
+				}
+				close(started)
+				<-r.Context().Done()
+			}))
+			defer s.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			done := make(chan error, 1)
+			go func() {
+				_, err := DownloadAndExtractWorlds(ctx, s.URL, dir, []string{"world"}, DownloadOptions{Mode: "auto"})
+				done <- err
+			}()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("probe never started")
+			}
+			if want == context.Canceled {
+				cancel()
+			}
+			if err := <-done; !errors.Is(err, want) || streamed.Load() != 0 {
+				t.Fatalf("expected %v without fallback: %v, requests=%d", want, err, streamed.Load())
+			}
+		})
 	}
 }
 

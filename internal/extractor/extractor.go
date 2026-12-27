@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -79,11 +80,23 @@ func download(ctx context.Context, downloadURL, outputDir string, result *Result
 		fmt.Println("  → single-connection download (streaming, forced)")
 		return downloadStreamExtract(ctx, downloadURL, result)
 	}
+	forced := opts.Mode == "parallel"
 	size, rangeOK, err := probeDownload(ctx, downloadURL)
 	if err != nil {
-		return fmt.Errorf("probing download URL: %w", err)
+		if ctx.Err() != nil {
+			return fmt.Errorf("probing download URL: %w", ctx.Err())
+		}
+		var status probeStatusError
+		var networkErr net.Error
+		terminalStatus := errors.As(err, &status) && (status == http.StatusUnauthorized ||
+			status == http.StatusForbidden || status == http.StatusNotFound)
+		if forced || terminalStatus || errors.Is(err, context.Canceled) ||
+			errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkErr) && networkErr.Timeout()) {
+			return fmt.Errorf("probing download URL: %w", err)
+		}
+		fmt.Printf("  → single-connection download (backup probe failed: %v)\n", err)
+		return downloadStreamExtract(ctx, downloadURL, result)
 	}
-	forced := opts.Mode == "parallel"
 	if forced && !rangeOK {
 		return errors.New("server does not support HTTP Range requests; cannot use parallel download mode")
 	}
@@ -182,12 +195,21 @@ func getBackup(ctx context.Context, client *http.Client, url, byteRange string) 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.Canceled) {
+			return nil, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
 			return nil, fmt.Errorf("backup request: %w", context.DeadlineExceeded)
 		}
 		return nil, errors.New("backup request failed; check the download URL and connection")
 	}
 	return resp, nil
+}
+
+type probeStatusError int
+
+func (e probeStatusError) Error() string {
+	return fmt.Sprintf("backup probe returned status %d", e)
 }
 
 // Probe with GET because a signed URL may not be valid for HEAD.
@@ -202,6 +224,9 @@ func probeDownload(ctx context.Context, url string) (size int64, supported bool,
 		return resp.ContentLength, false, nil
 	case http.StatusPartialContent:
 		header := resp.Header.Get("Content-Range")
+		if values := resp.Header.Values("Content-Range"); len(values) == 1 && strings.EqualFold(header, "bytes 0-0/*") {
+			return 0, false, errors.New("backup probe Content-Range has unknown total length")
+		}
 		_, raw, _ := strings.Cut(header, "/")
 		size, err = strconv.ParseInt(raw, 10, 64)
 		if err != nil || size <= 0 || !matchesRange(resp, 0, 0, size) {
@@ -216,7 +241,7 @@ func probeDownload(ctx context.Context, url string) (size int64, supported bool,
 		}
 		return size, true, nil
 	default:
-		return 0, false, fmt.Errorf("backup probe returned status %d", resp.StatusCode)
+		return 0, false, probeStatusError(resp.StatusCode)
 	}
 }
 
