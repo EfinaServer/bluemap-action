@@ -42,6 +42,7 @@ type Map struct {
 	Status           Status
 	Message          string
 	MissingRoot      bool // Empty map whose world directory BlueMap cannot load.
+	storage          string
 }
 
 type Report struct {
@@ -170,5 +171,6 @@ func (m *Map) inspect(in Input, data []byte) (Status, string) {
 		return Broken, fmt.Sprintf("%s: empty world path resolves to %q. Set world to the intended world directory. %s", m.File, in.ServerDir, keepTiles)
 	}
 	m.World, m.Dimension = resolve(cfg)
+	m.storage = cfg.storage
 	return m.checkRegions(in, filepath.IsAbs(cfg.world))
 }

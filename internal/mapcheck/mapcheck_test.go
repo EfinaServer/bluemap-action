@@ -379,3 +379,48 @@ func TestMissingRootAllowance(t *testing.T) {
 		t.Fatalf("existing root: %+v", m)
 	}
 }
+
+func TestFileCompression(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, storage, data string
+		block                       bool
+	}{
+		{"default file", "world: world", "file.conf", "compression: zstd", true},
+		{"custom ID", "world: world, storage: local", "local.conf", "storage-type: FILE, compression: none", true},
+		{"namespace", "world: world", "file.conf", `storage-type: "bluemap:file", compression: "bluemap:deflate"`, true},
+		{"json", "world: world", "file.json", `{"compression":"lz4"}`, true},
+		{"default compression", "world: world", "file.conf", "storage-type: file", false},
+		{"gzip", "world: world", "file.conf", "compression: gZiP", false},
+		{"prefixed", "world: world", "file.conf", `compression: "bluemap:gzip"`, false},
+		{"unused", "world: world, storage: other", "file.conf", "compression: none", false},
+		{"sql", "world: world", "file.conf", "storage-type: sql, compression: none", false},
+		{"static", "name: test", "file.conf", "compression: none", false},
+		{"missing", "world: absent, dimension: the_end", "file.conf", "compression: none", false},
+		{"map include", `include "base.conf"`, "file.conf", "compression: none", false},
+		{"storage include", "world: world", "file.conf", "include \"a.conf\"\ncompression: none", false},
+		{"substitution", "world: world", "file.conf", "compression: ${setting}", false},
+		{"ambiguous", "world: world", "file.conf", "compression: zstd, compression: gzip", false},
+		{"nested", "world: world", "file.conf", "other { compression: none }", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := Input{ServerDir: t.TempDir(), WorldName: "world", OnlyMaps: []string{"main"}}
+			region(t, &in, "world", true)
+			write(t, in.ServerDir, "config/maps/main.conf", tc.config)
+			write(t, in.ServerDir, "config/maps/unused.conf", "world: world, storage: unused")
+			write(t, in.ServerDir, "config/storages/unused.conf", "compression: zstd")
+			write(t, in.ServerDir, "config/storages/"+tc.storage, tc.data)
+			r := check(t, in)
+			r.CheckCompression(in.ServerDir)
+			if (len(r.Errors) != 0) != tc.block {
+				t.Fatalf("errors: %v", r.Errors)
+			}
+			if tc.block {
+				for _, s := range []string{"main.conf", tc.storage, "Netlify", "gzip"} {
+					if !strings.Contains(r.Errors[0], s) {
+						t.Errorf("missing %q in %v", s, r.Errors)
+					}
+				}
+			}
+		})
+	}
+}

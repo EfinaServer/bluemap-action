@@ -52,7 +52,7 @@ func TestCLIArgs(t *testing.T) {
 }
 
 func TestRun(t *testing.T) {
-	for _, tc := range []string{"success", "download error", "no primary", "render error", "missing credentials", "invalid maps", "checks off"} {
+	for _, tc := range []string{"success", "download error", "no primary", "render error", "missing credentials", "invalid maps", "checks off", "bad compression"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			write := func(name, data string) {
@@ -77,6 +77,11 @@ unknown = "warn"
 				t.Fatal(err)
 			}
 			write("config/maps/demo.conf", "name: \"Static\"")
+			if tc == "bad compression" {
+				write("config/maps/demo.conf", "world: world")
+				putFile(t, dir, "config/storages/file.conf")
+				write("config/storages/file.conf", "compression: zstd")
+			}
 			if tc == "invalid maps" {
 				write("config/maps/first.conf", "world: \"\"")
 				write("config/maps/second.conf", "world: \"\"")

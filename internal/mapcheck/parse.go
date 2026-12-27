@@ -9,8 +9,17 @@ import (
 )
 
 type settings struct {
-	world, dimension string
-	hasWorld         bool // An empty path is distinct from null.
+	world, dimension                  string
+	hasWorld                          bool // An empty path is distinct from null.
+	storage, storageType, compression string
+}
+
+func setting(key string) bool {
+	switch key {
+	case "world", "dimension", "storage", "storage-type", "compression":
+		return true
+	}
+	return false
 }
 
 // JSON is a subset of this grammar. Validate its stricter syntax first, then
@@ -19,7 +28,7 @@ func parse(data []byte, isJSON bool) (settings, bool) {
 	if !utf8.Valid(data) || (isJSON && !json.Valid(data)) {
 		return settings{}, false
 	}
-	p := parser{rest: string(data), isJSON: isJSON}
+	p := parser{rest: string(data), isJSON: isJSON, settings: settings{storage: "file", storageType: "file"}}
 	p.space()
 	end := ""
 	if p.take("{") {
@@ -80,8 +89,8 @@ func (p *parser) container(end string, depth int) bool {
 			if !ok || seen[key] {
 				return false
 			}
-			if !p.isJSON && (key == "include" || (depth == 0 &&
-				(strings.HasPrefix(key, "world.") || strings.HasPrefix(key, "dimension.")))) {
+			first, _, dotted := strings.Cut(key, ".")
+			if !p.isJSON && (key == "include" || (depth == 0 && dotted && setting(first))) {
 				return false
 			}
 			seen[key] = true
@@ -89,7 +98,7 @@ func (p *parser) container(end string, depth int) bool {
 			if !p.take(":") && !p.take("=") && !strings.HasPrefix(p.rest, "{") {
 				return false
 			}
-			if p.space() && !p.isJSON && depth == 0 && (key == "world" || key == "dimension") {
+			if p.space() && !p.isJSON && depth == 0 && setting(key) {
 				return false
 			}
 		}
@@ -107,7 +116,7 @@ func (p *parser) container(end string, depth int) bool {
 }
 
 func (p *parser) value(key string, depth int) bool {
-	target := depth == 0 && (key == "world" || key == "dimension")
+	target := depth == 0 && setting(key)
 	if !target {
 		switch {
 		case p.take("{"):
@@ -142,6 +151,12 @@ func (p *parser) value(key string, depth int) bool {
 			return false
 		}
 		p.settings.dimension = value
+	case "storage":
+		p.settings.storage = value
+	case "storage-type":
+		p.settings.storageType = value
+	case "compression":
+		p.settings.compression = value
 	}
 	return true
 }

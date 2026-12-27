@@ -327,6 +327,9 @@ func run(ctx context.Context, opts runOptions) (err error) {
 	if err != nil {
 		return fmt.Errorf("checking maps: %w", err)
 	}
+	if reason, err := webapp.SkipReason(srv.Dir); err == nil && reason == "" {
+		report.CheckCompression(srv.Dir)
+	}
 	before := guardTiles(srv.Dir, srv.Config.BlueMapVersion, &report)
 	for _, warning := range report.Warnings {
 		notices.Warning("Map configuration", warning)
