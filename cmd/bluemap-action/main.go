@@ -309,13 +309,17 @@ func main() {
 
 	// Step 6: Run custom scripts.
 	fmt.Printf("\n🔧  Running custom scripts...\n")
-	if err := bluemap.RunScripts(srv.Dir); err != nil {
+	warnings, err := bluemap.RunScripts(ctx, srv.Dir)
+	for _, warning := range warnings {
+		notices.Warning("Custom scripts", warning)
+	}
+	if err != nil {
 		log.Fatalf("💥  error running custom scripts: %v", err)
 	}
 
 	// Step 7: Execute BlueMap CLI rendering.
 	fmt.Printf("\n🔨  Running BlueMap CLI render...\n")
-	renderDur, err := bluemap.Render(jarPath, srv.Dir, srv.Config.MinecraftVersion)
+	renderDur, err := bluemap.Render(ctx, jarPath, srv.Dir, srv.Config.MinecraftVersion)
 	if err != nil {
 		log.Fatalf("💥  error during rendering: %v", err)
 	}

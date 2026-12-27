@@ -1,6 +1,7 @@
 package bluemap
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,9 +13,10 @@ import (
 // The working directory is set to serverDir so BlueMap picks up the config/ directory.
 // Stdout and stderr are streamed directly to the terminal so progress is visible.
 // It returns the wall-clock duration of the render process.
-func Render(jarPath, serverDir, mcVersion string) (time.Duration, error) {
-	cmd := exec.Command("java", "-jar", jarPath, "-v", mcVersion, "-r")
+func Render(ctx context.Context, jarPath, serverDir, mcVersion string) (time.Duration, error) {
+	cmd := exec.CommandContext(ctx, "java", "-jar", jarPath, "-v", mcVersion, "-r")
 	cmd.Dir = serverDir
+	cmd.Env = childEnv(cmd.Environ())
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
