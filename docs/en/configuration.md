@@ -122,17 +122,20 @@ A custom dimension such as `demo:caves/deep` maps to `dimensions/demo/caves/deep
 
 **To keep a map on display without updating it, remove its `world` field** and keep its tiles available. An empty `world: ""` resolves to the working directory and fails the build.
 
-After custom scripts run, the tool checks `.conf` and `.json` files directly under `config/maps/`. A forced selection limits source checks to the selected maps. BlueMap prefers `dimensions/<namespace>/<key>/` even when empty. Only if it is absent will BlueMap look for `region/` in the legacy location.
+After custom scripts run, the tool checks `.conf` and `.json` files directly under `config/maps/`. A forced selection limits source and tile checks to the selected maps. The CLI rejects extra arguments such as the separate value in `-force-render false`. Omit the flag or use `-force-render=false` for incremental rendering. BlueMap prefers `dimensions/<namespace>/<key>/` even when empty. Only if it is absent will BlueMap look for `region/` in the legacy location.
 
 | Result | Condition and action |
 |---|---|
 | Failure | Missing `config/maps/`, unreadable map file, colliding map IDs, or an empty, repeated or unknown requested ID. Check filenames and selections. |
 | Failure | The target lacks nonempty region files but the same dimension exists elsewhere in the world group, or a named world has data but was skipped during extraction. Check `server_type`, `world` and `dimension` against the paths in the message. An empty modern directory can hide legacy data. |
-| Warning | No matching dimension data in the group, even if the map’s world directory is absent. BlueMap skips a map whose root is missing. The dimension may be unvisited or disabled. The `world` group includes `world_nether` and `world_the_end` and, for custom dimensions, the old Bukkit root `world_<namespace>_<key>`. Unrelated worlds such as `creative_nether` and `world_old` do not cause failure on their own. |
-| Warning | A layout mismatch or two copies of a dimension in the same group. Check which save is active. A wrong path can still trigger the failure above. |
+| Failure | With BlueMap before 5.23, the world root exists and the map has tiles but the dimension has no region files. The tool stops before launching Java to prevent deletion of the entire map. Upgrade to 5.23 or later, or remove `world` to keep the existing tiles. |
+| Warning | No matching dimension data in the group. The dimension may be unvisited or disabled. BlueMap skips a missing world root specified by a relative path. The `world` group includes `world_nether` and `world_the_end` and, for custom dimensions, the old Bukkit root `world_<namespace>_<key>`. Unrelated worlds such as `creative_nether` and `world_old` do not cause failure on their own. |
+| Warning | A layout mismatch or two copies of a dimension in the same group. The tool may suggest multiple layouts when only the overworld has data or when legacy and modern paths coexist. Check which save is active. |
 | Warning | The directory has no map files, or the checker cannot interpret includes, substitutions or repeated keys. Inspect BlueMap’s output. |
 
-At render time the tool compares the actual load count with the expected maps. It stops if too few load after allowing for display-only maps and confirmed absent roots without matching data. Unrecognized output produces a warning. If BlueMap finds no regions despite existing files, check `render-mask`.
+At render time the tool stops if too few maps load after allowing for display-only maps and confirmed absent relative roots without matching data. Missing absolute paths still count toward the expected total. When BlueMap reports no regions for a source the tool could not interpret, it checks the reported world and dimension against the backup. Matching data elsewhere in the group stops the build. Otherwise, a warning identifies the map that was not updated. If region files exist, check `render-mask`.
+
+**BlueMap before 5.23 can still delete an entire map when the tool cannot interpret its source.** The tool warns and allows rendering to proceed. For every version it checks `web/maps/<id>/tiles/` after rendering. The build fails if all existing 3D tiles disappear or a PNG-only map loses all its tiles. This prevents deployment and cache updates. Back up local files first because the tool cannot restore them.
 
 ## Backup downloads
 
