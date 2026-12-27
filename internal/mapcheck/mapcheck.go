@@ -45,9 +45,10 @@ type Map struct {
 }
 
 type Report struct {
-	Maps     []Map
-	Warnings []string
-	Errors   []string
+	Maps       []Map
+	Unselected []Map // Used only to check that existing output can be reused.
+	Warnings   []string
+	Errors     []string
 }
 
 // Java's default \w is ASCII, like Go's.
@@ -115,7 +116,7 @@ func ValidateIDs(available, requested []string) error {
 	return nil
 }
 
-// Check returns directory, selection and file read failures as errors.
+// Check returns directory, selection and selected file read failures as errors.
 // Individual map problems are collected in the report, including all
 // confirmed failures in Report.Errors.
 func Check(in Input) (Report, error) {
@@ -131,14 +132,20 @@ func Check(in Input) (Report, error) {
 		r.Warnings = append(r.Warnings, "No BlueMap .conf or .json files found in config/maps")
 	}
 	for _, m := range maps {
-		if len(in.OnlyMaps) > 0 && !slices.Contains(in.OnlyMaps, m.ID) {
-			continue
-		}
+		selected := len(in.OnlyMaps) == 0 || slices.Contains(in.OnlyMaps, m.ID)
 		data, err := os.ReadFile(filepath.Join(in.ServerDir, m.File))
-		if err != nil {
+		if err != nil && selected {
 			return Report{}, fmt.Errorf("read BlueMap map configuration: %w", err)
 		}
-		m.Status, m.Message = m.inspect(in, data)
+		if err != nil {
+			m.Status = Unknown
+		} else {
+			m.Status, m.Message = m.inspect(in, data)
+		}
+		if !selected {
+			r.Unselected = append(r.Unselected, m)
+			continue
+		}
 		r.Maps = append(r.Maps, m)
 		if m.Status == Broken {
 			r.Errors = append(r.Errors, m.Message)

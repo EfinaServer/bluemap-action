@@ -91,3 +91,84 @@ func TestTileGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardPartialRender(t *testing.T) {
+	dir := t.TempDir()
+	for id, config := range map[string]string{
+		"selected": "world: world", "cold": "world: world", "other": "world: world",
+		"warm": "world: world", "flat": "world: world", "bad": `world: ""`,
+		"missing": "world: absent", "empty": "world: world, dimension: the_end",
+		"display": "name: display", "unclear": `include "common.conf"`,
+	} {
+		file := filepath.Join("config/maps", id+".conf")
+		putFile(t, dir, file)
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(config), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putFile(t, dir, "world/region/r.0.0.mca")
+	putFile(t, dir, "web/maps/cold/settings.json")
+	putFile(t, dir, "web/maps/warm/tiles/0/x0/z0.prbm.gz")
+	putFile(t, dir, "web/maps/flat/tiles/1/x0/z0.png")
+	putFile(t, dir, "web/maps/display/live/markers.json")
+	input := mapcheck.Input{ServerDir: dir, WorldName: "world", OnlyMaps: []string{"selected"}}
+	report, err := mapcheck.Check(input)
+	if err != nil || len(report.Maps) != 1 || len(report.Errors) != 0 {
+		t.Fatalf("selection: %+v %v", report, err)
+	}
+	before := guardTiles(dir, "5.31", &report)
+	problems := strings.Join(report.Errors, " ")
+	for _, s := range []string{"cold", "other", "normal build", "-force-maps"} {
+		if !strings.Contains(problems, s) {
+			t.Errorf("missing %q in %q", s, problems)
+		}
+	}
+	for _, s := range []string{"bad", "warm", "flat", "missing", "empty", "display", "unclear"} {
+		if strings.Contains(problems, s) {
+			t.Errorf("blocked on %q: %s", s, problems)
+		}
+	}
+	if len(before) != 0 || len(report.Warnings) != 1 || !strings.Contains(report.Warnings[0], "unclear") {
+		t.Fatalf("warnings %v, snapshot %v", report.Warnings, before)
+	}
+	input.OnlyMaps = append(input.OnlyMaps, "cold", "other", "unclear")
+	report, err = mapcheck.Check(input)
+	guardTiles(dir, "5.31", &report)
+	if err != nil || len(report.Errors) != 0 {
+		t.Errorf("selected previously cold maps: %v %v", report.Errors, err)
+	}
+}
+
+func TestStaticMapData(t *testing.T) {
+	for _, file := range []string{"", "live/markers.json", "settings.json", "tiles/1/x0/z0.png"} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "web/maps/gallery/empty"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if file != "" {
+			putFile(t, dir, "web/maps/gallery/"+file)
+		}
+		report := mapcheck.Report{Maps: []mapcheck.Map{{ID: "gallery", Status: mapcheck.Static}}}
+		guardTiles(dir, "5.31", &report)
+		if len(report.Errors) != 0 || (len(report.Warnings) > 0) != (file == "") {
+			t.Fatalf("%q: %+v", file, report)
+		}
+	}
+}
+
+func TestLegacyPNGOnly(t *testing.T) {
+	dir := t.TempDir()
+	putFile(t, dir, "web/maps/end/tiles/1/x0/z0.png")
+	report := mapcheck.Report{Maps: []mapcheck.Map{{ID: "end", File: "end.conf", Status: mapcheck.Empty}}}
+	before := guardTiles(dir, "5.16", &report)
+	if len(report.Errors) != 0 || len(report.Warnings) == 0 {
+		t.Fatalf("PNG only: %+v", report)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "web/maps/end")); err != nil {
+		t.Fatal(err)
+	}
+	err := before.verify(dir)
+	if err == nil || !strings.Contains(err.Error(), "web/maps/end") || !strings.Contains(err.Error(), "cache") {
+		t.Errorf("missing recovery advice: %v", err)
+	}
+}
