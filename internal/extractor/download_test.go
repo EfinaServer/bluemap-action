@@ -97,7 +97,7 @@ func TestArchiveIntegrity(t *testing.T) {
 				}))
 				defer s.Close()
 				dir := t.TempDir()
-				err := DownloadAndExtractWorlds(t.Context(), s.URL, dir, []string{"world"}, DownloadOptions{Mode: mode, Connections: 2})
+				_, err := DownloadAndExtractWorlds(t.Context(), s.URL, dir, []string{"world"}, DownloadOptions{Mode: mode, Connections: 2})
 				if (err == nil) != (kind == "valid") {
 					t.Fatalf("error = %v", err)
 				}
@@ -142,7 +142,7 @@ func TestParallelCancellation(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	err := DownloadAndExtractWorlds(ctx, s.URL, t.TempDir(), []string{"world"}, DownloadOptions{Mode: "parallel", Connections: 2})
+	_, err := DownloadAndExtractWorlds(ctx, s.URL, t.TempDir(), []string{"world"}, DownloadOptions{Mode: "parallel", Connections: 2})
 	if err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("lost root cause: %v %v", err, ctx.Err())
 	}
@@ -176,7 +176,8 @@ func TestProbeErrors(t *testing.T) {
 func TestStreamLimit(t *testing.T) {
 	data := archive(t, "world/level.dat")
 	for _, limit := range []int{len(data), len(data) - 1} {
-		err := extractStream(bytes.NewReader(data), t.TempDir(), []string{"world"}, int64(limit))
+		result := Result{Worlds: []WorldResult{{Name: "world", Dir: filepath.Join(t.TempDir(), "world")}}}
+		err := extractStream(t.Context(), bytes.NewReader(data), &result, int64(limit))
 		if limit == len(data) {
 			check(t, err)
 		} else if err == nil || !strings.Contains(err.Error(), "compressed") {

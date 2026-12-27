@@ -1,15 +1,12 @@
 package extractor
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,10 +58,26 @@ func connectionCount(contentLength int64) int {
 // The backup is expected to be a tar.gz archive. World folders are matched by
 // checking if a tar entry path starts with one of the world names (e.g.
 // "world/", "world_nether/").
-func DownloadAndExtractWorlds(ctx context.Context, downloadURL, outputDir string, worlds []string, opts DownloadOptions) error {
+func DownloadAndExtractWorlds(ctx context.Context, downloadURL, outputDir string, worldNames []string, opts DownloadOptions) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	worlds, err := prepareWorlds(outputDir, worldNames)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{Worlds: worlds}
+	err = download(ctx, downloadURL, outputDir, &result, opts)
+	if err != nil {
+		return Result{}, err
+	}
+	return result, nil
+}
+
+func download(ctx context.Context, downloadURL, outputDir string, result *Result, opts DownloadOptions) error {
 	if opts.Mode == "single" {
 		fmt.Println("  → single-connection download (streaming, forced)")
-		return downloadStreamExtract(ctx, downloadURL, outputDir, worlds)
+		return downloadStreamExtract(ctx, downloadURL, result)
 	}
 	size, rangeOK, err := probeDownload(ctx, downloadURL)
 	if err != nil {
@@ -85,7 +98,7 @@ func DownloadAndExtractWorlds(ctx context.Context, downloadURL, outputDir string
 			reason = ", forced"
 		}
 		fmt.Printf("  → parallel download (%d connections, %s%s)\n", workers, formatBytes(size), reason)
-		return parallelDownloadAndExtract(ctx, downloadURL, outputDir, worlds, size, workers)
+		return parallelDownloadAndExtract(ctx, downloadURL, outputDir, result, size, workers)
 	}
 	if rangeOK {
 		fmt.Printf("  → single-connection download (%s, below %s parallel threshold)\n", formatBytes(size), formatBytes(minParallelSize))
@@ -94,12 +107,12 @@ func DownloadAndExtractWorlds(ctx context.Context, downloadURL, outputDir string
 	} else {
 		fmt.Println("  → single-connection download (size unknown, server does not support Range requests)")
 	}
-	return downloadStreamExtract(ctx, downloadURL, outputDir, worlds)
+	return downloadStreamExtract(ctx, downloadURL, result)
 }
 
 // parallelDownloadAndExtract downloads the file in parallel into a temp file,
 // then extracts worlds from it. The temp file is removed on return.
-func parallelDownloadAndExtract(ctx context.Context, downloadURL, outputDir string, worlds []string, contentLength int64, numWorkers int) (err error) {
+func parallelDownloadAndExtract(ctx context.Context, downloadURL, outputDir string, result *Result, contentLength int64, numWorkers int) (err error) {
 	// Create a temp file in outputDir for the downloaded archive.
 	// Using the same filesystem avoids cross-device rename issues and keeps
 	// disk usage predictable.
@@ -124,12 +137,12 @@ func parallelDownloadAndExtract(ctx context.Context, downloadURL, outputDir stri
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 
-	return extractWorlds(f, outputDir, worlds)
+	return extractWorlds(ctx, f, result)
 }
 
 // downloadStreamExtract downloads via a single HTTP connection and pipes the
 // response body directly into the tar reader — no temp file is written to disk.
-func downloadStreamExtract(ctx context.Context, downloadURL, outputDir string, worlds []string) (err error) {
+func downloadStreamExtract(ctx context.Context, downloadURL string, result *Result) (err error) {
 	resp, err := getBackup(ctx, &http.Client{Timeout: 30 * time.Minute}, downloadURL, "")
 	if err != nil {
 		return err
@@ -142,12 +155,12 @@ func downloadStreamExtract(ctx context.Context, downloadURL, outputDir string, w
 	if resp.ContentLength > limit {
 		return fmt.Errorf("compressed backup exceeds the %s streaming limit", formatBytes(limit))
 	}
-	return extractStream(resp.Body, outputDir, worlds, limit)
+	return extractStream(ctx, resp.Body, result, limit)
 }
 
-func extractStream(r io.Reader, outputDir string, worlds []string, limit int64) error {
+func extractStream(ctx context.Context, r io.Reader, result *Result, limit int64) error {
 	limited := &io.LimitedReader{R: r, N: limit + 1}
-	err := extractWorlds(limited, outputDir, worlds)
+	err := extractWorlds(ctx, limited, result)
 	if limited.N == 0 {
 		return fmt.Errorf("compressed backup exceeds the %s streaming limit", formatBytes(limit))
 	}
@@ -307,115 +320,6 @@ func downloadChunk(ctx context.Context, client *http.Client, url string, f *os.F
 	}
 	if offset != end+1 {
 		return fmt.Errorf("expected %d bytes, received %d: %w", end-start+1, offset-start, io.ErrUnexpectedEOF)
-	}
-	return nil
-}
-
-// extractWorlds reads a tar.gz archive from r and extracts only the world
-// directories listed in worlds into outputDir.
-func extractWorlds(r io.Reader, outputDir string, worlds []string) error {
-	gz, err := gzip.NewReader(r)
-	if err != nil {
-		return fmt.Errorf("creating gzip reader: %w", err)
-	}
-	defer gz.Close()
-
-	tr := tar.NewReader(gz)
-
-	// Build a set for quick lookup of world prefixes.
-	worldSet := make(map[string]bool, len(worlds))
-	for _, w := range worlds {
-		worldSet[w] = true
-	}
-
-	extracted := make(map[string]int)
-
-	for {
-		header, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("reading tar entry: %w", err)
-		}
-
-		// Determine which world this entry belongs to.
-		matchedWorld := matchWorld(header.Name, worldSet)
-		if matchedWorld == "" {
-			continue
-		}
-
-		targetPath := filepath.Join(outputDir, header.Name)
-
-		// Prevent path traversal.
-		if !strings.HasPrefix(filepath.Clean(targetPath), filepath.Clean(outputDir)+string(os.PathSeparator)) {
-			continue
-		}
-
-		switch header.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(targetPath, 0o755); err != nil {
-				return fmt.Errorf("creating directory %s: %w", targetPath, err)
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-				return fmt.Errorf("creating parent directory for %s: %w", targetPath, err)
-			}
-			if err := writeFile(targetPath, tr, header.FileInfo().Mode()); err != nil {
-				return fmt.Errorf("writing file %s: %w", targetPath, err)
-			}
-			extracted[matchedWorld]++
-		}
-	}
-
-	// Tar EOF can precede the gzip checksum and trailer.
-	if _, err := io.Copy(io.Discard, gz); err != nil {
-		return fmt.Errorf("verifying gzip archive: %w", err)
-	}
-
-	// Verify all worlds were found.
-	for _, w := range worlds {
-		if extracted[w] == 0 {
-			fmt.Fprintf(os.Stderr, "  ⚠️  world %q was not found in the backup\n", w)
-		} else {
-			fmt.Printf("  ✔  extracted %d files for world %q\n", extracted[w], w)
-		}
-	}
-
-	return nil
-}
-
-// matchWorld returns the world name if the tar entry path begins with one of
-// the world names followed by a slash, or is the world directory itself.
-func matchWorld(entryPath string, worldSet map[string]bool) string {
-	// Normalize: remove leading "./" if present.
-	clean := strings.TrimPrefix(entryPath, "./")
-
-	// Check each world prefix.
-	for w := range worldSet {
-		if clean == w || clean == w+"/" || strings.HasPrefix(clean, w+"/") {
-			return w
-		}
-	}
-	return ""
-}
-
-func writeFile(path string, r io.Reader, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	// Limit copy size to 10 GB as a safety measure against malformed archives.
-	// Use limit+1 so a file of exactly limit bytes is not falsely rejected.
-	const limit = 10 << 30 // 10 GB
-	n, err := io.Copy(f, io.LimitReader(r, limit+1))
-	if err != nil {
-		return err
-	}
-	if n > limit {
-		return fmt.Errorf("file exceeds maximum allowed size of %d bytes", limit)
 	}
 	return nil
 }

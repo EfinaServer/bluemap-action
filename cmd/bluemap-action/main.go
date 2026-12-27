@@ -255,8 +255,14 @@ func main() {
 		Mode:        srv.Config.ResolveDownloadMode(),
 		Connections: srv.Config.ResolveDownloadConnections(),
 	}
-	if err := extractor.DownloadAndExtractWorlds(ctx, downloadURL, srv.Dir, worlds, dlOpts); err != nil {
+	extracted, err := extractor.DownloadAndExtractWorlds(ctx, downloadURL, srv.Dir, worlds, dlOpts)
+	if err != nil {
 		log.Fatalf("💥  error extracting worlds: %v", err)
+	}
+	for _, world := range extracted.Worlds[1:] {
+		if world.Files == 0 {
+			notices.Warning("Backup", fmt.Sprintf("world %q was not found in the backup", world.Name))
+		}
 	}
 	downloadDur := time.Since(downloadStart)
 
