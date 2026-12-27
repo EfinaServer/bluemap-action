@@ -247,8 +247,10 @@ func run(ctx context.Context, opts runOptions) (err error) {
 	worldTotal, worldRows := analyzer.PrintWorldAnalysis(srv.Config.ServerType, srv.Dir, worlds)
 	sum.worldRows = worldRows
 	sum.worldTotal = &worldTotal
-	if suggested := suggestLayout(srv.Config, extracted.RegionDirs); suggested != "" {
-		notices.Warning("World layout", fmt.Sprintf("Backup region directories do not match server_type = %q. Set server_type = %q in config.toml", srv.Config.ServerType, suggested))
+	if suggested := suggestLayout(srv.Config, extracted.RegionDirs); len(suggested) == 1 {
+		notices.Warning("World layout", fmt.Sprintf("Backup region directories do not match server_type = %q. Set server_type = %q in config.toml", srv.Config.ServerType, suggested[0]))
+	} else if len(suggested) > 1 {
+		notices.Warning("World layout", fmt.Sprintf("Backup region directories are inconclusive. Check which worlds are active before choosing server_type from %s (configured: %q).", strings.Join(suggested, ", "), srv.Config.ServerType))
 	}
 
 	// Step 3: Download BlueMap CLI.

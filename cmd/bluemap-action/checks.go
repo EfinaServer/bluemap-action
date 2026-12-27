@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/EfinaServer/bluemap-action/internal/compat"
@@ -68,13 +69,15 @@ func cliVersion(name string) string {
 
 // An overworld by itself distinguishes modern and legacy storage, but
 // cannot tell us whether the other dimensions have their own roots.
-func suggestLayout(cfg config.ServerConfig, regions []extractor.RegionDir) string {
+func suggestLayout(cfg config.ServerConfig, regions []extractor.RegionDir) []string {
 	root := cfg.WorldName
-	var split, modern, legacy, shared bool
+	var splitLegacy, splitModern, modern, legacy, shared bool
 	for _, r := range regions {
 		switch r.Path {
-		case root + "_nether/DIM-1", root + "_the_end/DIM1", root + "_nether/dimensions/minecraft/the_nether", root + "_the_end/dimensions/minecraft/the_end":
-			split = true
+		case root + "_nether/DIM-1", root + "_the_end/DIM1":
+			splitLegacy = true
+		case root + "_nether/dimensions/minecraft/the_nether", root + "_the_end/dimensions/minecraft/the_end":
+			splitModern = true
 		case root:
 			legacy = true
 		case root + "/DIM-1", root + "/DIM1":
@@ -85,15 +88,25 @@ func suggestLayout(cfg config.ServerConfig, regions []extractor.RegionDir) strin
 			modern, shared = true, true
 		}
 	}
-	switch {
-	case split && !shared && cfg.ServerType != config.ServerTypePlugin:
-		return config.ServerTypePlugin
-	case split || modern == legacy || (!shared && cfg.ServerType == config.ServerTypePlugin):
-		return ""
-	case modern && cfg.ServerType != config.ServerTypeUnified:
-		return config.ServerTypeUnified
-	case legacy && cfg.ServerType != config.ServerTypeVanilla:
-		return config.ServerTypeVanilla
+	split := splitLegacy || splitModern
+	mixed := (legacy || splitLegacy) && (modern || splitModern)
+	if !legacy && !modern && !split {
+		return nil
 	}
-	return ""
+	var candidates []string
+	if !split || shared || mixed {
+		if legacy || (!modern && mixed) {
+			candidates = append(candidates, config.ServerTypeVanilla)
+		}
+		if modern || (!legacy && mixed) {
+			candidates = append(candidates, config.ServerTypeUnified)
+		}
+	}
+	if split || !shared {
+		candidates = append(candidates, config.ServerTypePlugin)
+	}
+	if !mixed && !(split && shared) && slices.Contains(candidates, cfg.ServerType) {
+		return nil
+	}
+	return candidates
 }

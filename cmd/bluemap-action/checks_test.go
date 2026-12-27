@@ -88,11 +88,17 @@ func TestLayoutEvidence(t *testing.T) {
 		{"unified", "saves/w_nether/DIM-1", "plugin"},
 		{"plugin", "saves/w/dimensions/minecraft/the_end", "unified"},
 		{"plugin", "saves/w/DIM1", "vanilla"},
-		{"vanilla", "saves/w/dimensions/minecraft/overworld", "unified"},
-		{"unified", "saves/w", "vanilla"},
+		{"vanilla", "saves/w/dimensions/minecraft/overworld", "unified plugin"},
+		{"unified", "saves/w", "vanilla plugin"},
+		{"unified", "saves/w/dimensions/minecraft/overworld saves/w_nether/DIM-1", "unified plugin"},
+		{"plugin", "saves/w saves/w_nether/dimensions/minecraft/the_nether", "vanilla plugin"},
+		{"plugin", "saves/w/DIM1 saves/w/dimensions/minecraft/the_nether", "vanilla unified"},
+		{"unified", "saves/w saves/w/dimensions/minecraft/overworld", "vanilla unified plugin"},
+		{"unified", "saves/w/dimensions/minecraft/overworld", ""},
+		{"vanilla", "saves/w", ""},
 		{"plugin", "saves/w/dimensions/minecraft/overworld", ""},
 		{"plugin", "saves/w", ""},
-		{"plugin", "saves/w/DIM1 saves/w_the_end/DIM1", ""},
+		{"plugin", "saves/w/DIM1 saves/w_the_end/DIM1", "vanilla plugin"},
 		{"vanilla", "saves/w/dimensions/mod/sky unrelated/DIM-1", ""},
 		{"unified", "", ""},
 	} {
@@ -100,7 +106,7 @@ func TestLayoutEvidence(t *testing.T) {
 		for _, dir := range strings.Fields(tc.dirs) {
 			dirs = append(dirs, extractor.RegionDir{Path: dir})
 		}
-		if got := suggestLayout(config.ServerConfig{WorldName: "saves/w", ServerType: tc.configured}, dirs); got != tc.want {
+		if got := suggestLayout(config.ServerConfig{WorldName: "saves/w", ServerType: tc.configured}, dirs); strings.Join(got, " ") != tc.want {
 			t.Errorf("%+v: %q", tc, got)
 		}
 	}
