@@ -47,6 +47,7 @@ func Render(ctx context.Context, jarPath string, opts RenderOptions) (time.Durat
 	cmd.WaitDelay = 10 * time.Second
 	m := newMonitor(opts, cancel)
 	out, stderr := m.stream(os.Stdout), m.stream(os.Stderr)
+	stderr.warning = true // JVM startup errors have no BlueMap log prefix.
 	cmd.Stdout, cmd.Stderr = out, stderr
 
 	fmt.Printf("  executing: java -jar %s %s\n", jarPath, strings.Join(args, " "))

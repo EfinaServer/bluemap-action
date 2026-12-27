@@ -200,3 +200,19 @@ func TestJavaFailureDetails(t *testing.T) {
 		t.Fatalf("err %v, warnings %v", err, warnings)
 	}
 }
+
+func TestJavaStartupError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const script = "#!/bin/sh\necho 'UnsupportedClassVersionError: requires Java 25' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "java"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_, warnings, err := Render(t.Context(), "test.jar", RenderOptions{Input: mapcheck.Input{ServerDir: dir}})
+	if len(warnings) != 0 || err == nil || !strings.Contains(err.Error(), "UnsupportedClassVersionError") {
+		t.Fatalf("startup failure: %v, %v", warnings, err)
+	}
+}
