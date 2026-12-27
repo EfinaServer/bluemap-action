@@ -95,3 +95,25 @@ while [ ! -f release ]; do sleep 0.05; done
 		t.Fatal("running script ignored cancellation")
 	}
 }
+
+func TestScriptOrder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "scripts"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"z.sh", "skip.txt", "a.sh"} {
+		if err := os.WriteFile(filepath.Join(dir, "scripts", name), []byte("echo "+name+" >> order"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warnings, err := RunScripts(t.Context(), dir)
+	if err != nil || len(warnings) != 1 {
+		t.Fatalf("scripts: %v, %v", warnings, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "order")); err != nil || string(data) != "a.sh\nz.sh\n" {
+		t.Fatalf("script order: %q, %v", data, err)
+	}
+}

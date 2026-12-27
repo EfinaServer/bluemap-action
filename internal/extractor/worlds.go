@@ -23,10 +23,9 @@ type Result struct {
 
 // WorldResult follows the configured order, including missing worlds.
 type WorldResult struct {
-	Name        string
-	Dir         string
-	Files       int
-	HasLevelDat bool
+	Name  string
+	Dir   string
+	Files int
 }
 
 // RegionDir identifies the parent of a populated region/ directory in the archive.
@@ -236,9 +235,6 @@ func extractWorlds(ctx context.Context, r io.Reader, result *Result) (err error)
 			return fmt.Errorf("writing file %s: %w", name, err)
 		}
 		world.Files++
-		if rel == "level.dat" {
-			world.HasLevelDat = true
-		}
 	}
 	// Tar EOF can precede the gzip checksum and trailer.
 	if _, err := io.Copy(io.Discard, gz); err != nil {

@@ -209,8 +209,11 @@ func TestFailedProbeFallback(t *testing.T) {
 				defer s.Close()
 				got, err := DownloadAndExtractWorlds(t.Context(), s.URL, t.TempDir(), []string{"world"}, DownloadOptions{Mode: mode})
 				if mode == "auto" && tc.fallback {
-					if err != nil || streamed.Load() != 1 || len(got.Worlds) != 1 || !got.Worlds[0].HasLevelDat {
+					if err != nil || streamed.Load() != 1 || len(got.Worlds) != 1 {
 						t.Fatalf("expected single download after failed probe: %+v, %v, requests=%d", got, err, streamed.Load())
+					}
+					if b, err := os.ReadFile(filepath.Join(got.Worlds[0].Dir, "level.dat")); err != nil || string(b) != "data" {
+						t.Fatalf("extracted level.dat: %q, %v", b, err)
 					}
 				} else if err == nil || !strings.Contains(err.Error(), tc.reason) || streamed.Load() != 0 {
 					t.Fatalf("expected probe error without fallback: %v, requests=%d", err, streamed.Load())

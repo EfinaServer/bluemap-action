@@ -204,7 +204,7 @@ func TestResult(t *testing.T) {
 		"invalid/region/r.x.1.mca", "empty/region/r.0.0.mca", "other/r.0.0.mca")
 	result, err := DownloadAndExtractWorlds(t.Context(), serveBackup(t, data), dir, []string{"saves/world", "saves/world_nether"}, DownloadOptions{Mode: "single"})
 	check(t, err)
-	want := []WorldResult{{"saves/world", filepath.Join(dir, "saves/world"), 4, true}, {"saves/world_nether", filepath.Join(dir, "saves/world_nether"), 0, false}}
+	want := []WorldResult{{"saves/world", filepath.Join(dir, "saves/world"), 4}, {"saves/world_nether", filepath.Join(dir, "saves/world_nether"), 0}}
 	regions := []RegionDir{{"saves/world", true}, {"saves/world/dimensions/minecraft/the_nether", true}, {"world_nether/DIM-1", false}}
 	if !slices.Equal(result.Worlds, want) || !slices.Equal(result.RegionDirs, regions) {
 		t.Fatalf("unexpected result: %+v", result)

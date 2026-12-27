@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -49,8 +48,6 @@ func RunScripts(ctx context.Context, serverDir string) ([]string, error) {
 		}
 		scripts = append(scripts, e.Name())
 	}
-
-	sort.Strings(scripts)
 
 	if len(scripts) == 0 {
 		fmt.Printf("  no scripts found in %s/\n", scriptsDir)
