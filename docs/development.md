@@ -32,7 +32,7 @@ go build -ldflags "-X main.version=$(git describe --tags --always --dirty)" \
 
 [build-map.yml](../.github/workflows/build-map.yml) 先在 `runs-on-cache-hit` 上執行 `check-cache`（上限 5 分鐘）。`lookup-only` 查詢只要取得非空的 `cache-matched-key` 就算命中。一般命中使用 `runs-on-cache-hit`，手動強制重畫優先使用 `runs-on-cache-miss`，未命中也用後者。
 
-`build-map` 最多執行 360 分鐘。啟用部署時先核對站台 ID 與權杖，接著取出呼叫端儲存庫、安裝 Java、解析執行檔 tag，並以同一版的 `checksums.txt` 驗證 Linux amd64 執行檔。要求強制重畫時還會確認旗標。還原快取後才執行 CLI。若啟用部署，最後從 `web/` 執行 Netlify CLI 27 的 `deploy --prod --no-build`。
+`build-map` 最多執行 360 分鐘。啟用部署時先核對站台 ID 與權杖，接著取出呼叫端儲存庫、安裝 Java、解析執行檔 tag，並以同一版的 `checksums.txt` 驗證 Linux amd64 執行檔。要求強制重畫時還會確認旗標。還原快取後才執行 CLI。若啟用部署，會先確認 `web/index.html` 和 `web/settings.json` 存在且非空，最後從 `web/` 執行 Netlify CLI 27 的 `deploy --prod --no-build`。
 
 ### 快取鍵與還原規則
 

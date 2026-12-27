@@ -40,7 +40,7 @@ description = "Explore {projectName} in 3D."
 
 ## Environment variables
 
-The CLI requires `PTERODACTYL_PANEL_URL` (panel URL) and `PTERODACTYL_API_KEY` (Client API key for listing and downloading backups). An optional `GH_TOKEN` authenticates GitHub Release lookups. Set credentials in the environment and keep them out of `config.toml`. In Actions, configure the [caller secrets](../../README.en.md#2-configure-github-secrets). The workflow supplies `GH_TOKEN`.
+The CLI requires `PTERODACTYL_PANEL_URL` (panel URL) and `PTERODACTYL_API_KEY` (Client API key for listing and downloading backups). An optional `GH_TOKEN` authenticates GitHub Release lookups. Set credentials in the environment and keep them out of `config.toml`. In Actions, configure the [caller secrets](../../README.en.md#2-configure-github-secrets). The workflow supplies `GH_TOKEN` to the build only when the binary lists `-force-render` in its `-h` output. Normal builds with `v1.4.0` or unrecognized versions can run without the token.
 
 ## Version checks
 
@@ -120,22 +120,22 @@ A custom dimension such as `demo:caves/deep` maps to `dimensions/demo/caves/deep
 
 ## Map checks
 
-**To keep a map on display without updating it, remove its `world` field** and keep its tiles available. An empty `world: ""` resolves to the working directory and fails the build.
+**To keep a map on display without updating it, remove its `world` field**. The tool warns when `web/maps/<id>/` contains no local files. Keep a persistent backup of display data because BlueMap cannot recreate it after cache eviction. An empty `world: ""` resolves to the working directory and fails the build.
 
-After custom scripts run, the tool checks `.conf` and `.json` files directly under `config/maps/`. A forced selection limits source and tile checks to the selected maps. The CLI rejects extra arguments such as the separate value in `-force-render false`. Omit the flag or use `-force-render=false` for incremental rendering. BlueMap prefers `dimensions/<namespace>/<key>/` even when empty. Only if it is absent will BlueMap look for `region/` in the legacy location.
+After custom scripts run, the tool checks `.conf` and `.json` files directly under `config/maps/`. For a partial redraw, the tool also checks existing tiles on unselected maps. An unselected map with renderable data and no tiles stops the build. Run a normal build first or add the map to the selection. Missing tiles with an unresolved source produce a warning. Source configuration errors on unselected maps do not block preflight. The CLI rejects extra arguments such as the separate value in `-force-render false`. Omit the flag or use `-force-render=false` for incremental rendering. BlueMap prefers `dimensions/<namespace>/<key>/` even when empty. Only if it is absent will BlueMap look for `region/` in the legacy location.
 
 | Result | Condition and action |
 |---|---|
-| Failure | Missing `config/maps/`, unreadable map file, colliding map IDs, or an empty, repeated or unknown requested ID. Check filenames and selections. |
+| Failure | Missing `config/maps/`, unreadable selected map file, colliding map IDs, or an empty, repeated or unknown requested ID. Check filenames and selections. |
 | Failure | The target lacks nonempty region files but the same dimension exists elsewhere in the world group, or a named world has data but was skipped during extraction. Check `server_type`, `world` and `dimension` against the paths in the message. An empty modern directory can hide legacy data. |
-| Failure | With BlueMap before 5.23, the world root exists and the map has tiles but the dimension has no region files. The tool stops before launching Java to prevent deletion of the entire map. Upgrade to 5.23 or later, or remove `world` to keep the existing tiles. |
+| Failure | With BlueMap before 5.23, the world root exists and the map has 3D tiles but the dimension has no region files. The tool stops before launching Java to prevent deletion of all 3D tiles. A PNG-only map receives a warning during preflight. Upgrade to 5.23 or later, or remove `world` to keep the existing tiles. |
 | Warning | No matching dimension data in the group. The dimension may be unvisited or disabled. BlueMap skips a missing world root specified by a relative path. The `world` group includes `world_nether` and `world_the_end` and, for custom dimensions, the old Bukkit root `world_<namespace>_<key>`. Unrelated worlds such as `creative_nether` and `world_old` do not cause failure on their own. |
 | Warning | A layout mismatch or two copies of a dimension in the same group. The tool may suggest multiple layouts when only the overworld has data or when legacy and modern paths coexist. Check which save is active. |
 | Warning | The directory has no map files, or the checker cannot interpret includes, substitutions or repeated keys. Inspect BlueMap’s output. |
 
 At render time the tool stops if too few maps load after allowing for display-only maps and confirmed absent relative roots without matching data. Missing absolute paths still count toward the expected total. When BlueMap reports no regions for a source the tool could not interpret, it checks the reported world and dimension against the backup. Matching data elsewhere in the group stops the build. Otherwise, a warning identifies the map that was not updated. If region files exist, check `render-mask`.
 
-**BlueMap before 5.23 can still delete an entire map when the tool cannot interpret its source.** The tool warns and allows rendering to proceed. For every version it checks `web/maps/<id>/tiles/` after rendering. The build fails if all existing 3D tiles disappear or a PNG-only map loses all its tiles. This prevents deployment and cache updates. Back up local files first because the tool cannot restore them.
+**BlueMap before 5.23 can still delete an entire map when the tool cannot interpret its source.** The tool warns and allows rendering to proceed. For every version it checks `web/maps/<id>/tiles/` after rendering. The build fails if all existing 3D tiles disappear or a PNG-only map loses all its tiles. This prevents deployment and cache updates. Back up local files first because the tool cannot restore them. If you intentionally cleared the map, delete `web/maps/<id>` or the map cache in Actions and rerun.
 
 ## Backup downloads
 
@@ -146,7 +146,7 @@ Leave `download_mode = "auto"` to probe with `GET` and `Range: bytes=0-0`. Paral
 
 ## Frontend sync
 
-When using the [sample configuration](../../test/test-onlinemap/config), review the download terms in `core.conf` before running it. The sample already enables `accept-download`. Keep `enabled: true`, `webroot: "web"` and `update-settings-file: true` in `webapp.conf`. Use `storage: "file"` for maps, with `root: "web/maps"` and `compression: gzip` in `storages/file.conf`.
+When using the [sample configuration](../../test/test-onlinemap/config), review the download terms in `core.conf` before running it. The sample already enables `accept-download`. Keep `enabled: true`, `webroot: "web"` and `update-settings-file: true` in `webapp.conf`. Use `storage: "file"` for maps, with `root: "web/maps"` and `compression: gzip` in `storages/file.conf`. The Netlify frontend only supports gzip. The tool also accepts `compression: "bluemap:gzip"`. If a map being updated uses file storage and explicitly selects another compression format, the tool stops before starting Java. It skips this check for ambiguous configurations, a disabled frontend or a different `webroot`.
 
 **Client decompression is unsupported.** Set `client-decompression: false` in `config/webapp.conf`. A rendered `web/settings.json` with `clientDecompression` set to `true` fails the build. Netlify already serves compressed files with gzip headers. Appending the suffix again would request `.gz.gz`.
 
@@ -185,5 +185,5 @@ Before and after rendering, the tool overwrites `en.conf`, `zh-CN.conf`, `zh-TW.
 
 - **Check local world directories first.** If you see `refusing to delete …: missing or invalid .bluemap-action ownership marker`, back up and move the old directory aside before retrying. The tool creates an empty regular `.bluemap-action` file in each newly extracted root. It deletes marked target directories before the next download, even if a world is missing from that backup. Switching to a single root also cleans up marked `_nether` and `_the_end` directories. Never add the marker to a world you want to keep.
 - **More conditions stop the build.** These include failed version checks, no extracted primary world files, inconsistent backup pagination, bad ranges or gzip integrity, and a jar that still fails a known checksum after download. Invalid map sources, load failures, bad redraw selections, damaged frontend bundles and unverifiable web settings, entry scripts or compression paths also block the build. A failed build skips deployment and saving that run’s map cache.
-- **Review settings and scripts.** Unknown TOML keys produce warnings. Invalid paths or options fail validation. Custom scripts and Java no longer inherit `PTERODACTYL_*`, `GH_TOKEN`, `GITHUB_TOKEN` or `NETLIFY_AUTH_TOKEN`. Run only trusted scripts.
+- **Review settings and scripts.** Unknown TOML keys produce warnings. Invalid paths or options fail validation. The new binary filters the child environment so custom scripts and Java no longer inherit `PTERODACTYL_*`, `GH_TOKEN`, `GITHUB_TOKEN` or `NETLIFY_AUTH_TOKEN`. `v1.4.0` lacks this protection. Run only trusted scripts.
 - **Check the build environment.** Compiling from source requires Go 1.27.5 or later. Released binaries do not require Go. Frontend sync is enabled by default and cache hits now use the [smaller runner](../../README.en.md#cache-and-runners) by default.

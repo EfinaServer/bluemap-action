@@ -32,7 +32,7 @@ Use a separate test directory, verify [versions and world paths](configuration.m
 
 [build-map.yml](../../.github/workflows/build-map.yml) starts with `check-cache` on `runs-on-cache-hit` (5-minute limit). Any nonempty `cache-matched-key` from the `lookup-only` probe counts as a hit. A normal hit uses `runs-on-cache-hit`. A forced manual run takes precedence and uses `runs-on-cache-miss`, as does a miss.
 
-`build-map` has a 360-minute limit. When deployment is enabled it first checks the site ID and token. It checks out the caller repository, installs Java, resolves the binary tag and verifies the Linux amd64 binary against that release’s `checksums.txt`. Forced runs also check flag support. The CLI runs after cache restoration. With deployment enabled, Netlify CLI 27 runs `deploy --prod --no-build` from `web/`.
+`build-map` has a 360-minute limit. When deployment is enabled it first checks the site ID and token. It checks out the caller repository, installs Java, resolves the binary tag and verifies the Linux amd64 binary against that release’s `checksums.txt`. Forced runs also check flag support. The CLI runs after cache restoration. With deployment enabled, the workflow checks for nonempty `web/index.html` and `web/settings.json` files before Netlify CLI 27 runs `deploy --prod --no-build` from `web/`.
 
 ### Cache keys and restore rules
 

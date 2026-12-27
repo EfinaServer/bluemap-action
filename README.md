@@ -96,7 +96,8 @@ jobs:
 - 請選用支援 `-force-render` 的執行檔。指定地圖時還需支援 `-force-maps`。`v1.4.0` 不支援重畫。workflow 會在下載備份前檢查 `-h`，必要時請用 `bluemap-action-version` 指定已支援的 release tag。
 - 地圖 ID 取自 `config/maps/` 的 `.conf` 或 `.json` 檔名，去掉副檔名後，英數字（ASCII）和底線以外的字元會換成底線。指定的 ID 在下載前和腳本執行後都必須存在。只填 `force-maps` 會警告並忽略。
 - 只有 `workflow_dispatch` 可啟用重畫。排程不會生效，CLI 也會拒絕 `GITHUB_EVENT_NAME=schedule` 的重畫要求。強制重畫一律使用大型執行器，仍會還原可用快取。
-- 重畫補不回缺少光照資料的區塊。只選部分地圖時，其他地圖要等下次一般建置才會更新。沒有可還原的圖磚時，請先建置全部地圖再部署。
+- BlueMap 預設會略過缺少光照資料的區塊。強制重畫不會補出光照資料。
+- 未選取的地圖會沿用現有圖磚。若有資料可畫卻沒有本機圖磚，建置會在啟動 Java 前停止。請先執行一般建置，或把缺圖的地圖一起選入。
 - 同一儲存庫內，建置和刷新快取共用 `bluemap-maps-{server-directory}` 並行群組。執行中的作業不會被取消，但同一站只保留一個排隊中的執行。後來的排程或刷新可能取代仍在排隊的手動重畫。請確認該次執行有啟動。
 
 ## 建置參數
@@ -112,7 +113,7 @@ jobs:
 | `runs-on-cache-miss` | `blacksmith-8vcpu-ubuntu-2404` | 無快取或強制重畫時使用。 |
 | `force-render` | `false` | 手動強制重畫。 |
 | `force-maps` | `""` | 重畫的地圖 ID，以逗號分隔。 |
-| `deploy-to-netlify` | **`true`** | 以 Netlify CLI 27 部署到正式站。 |
+| `deploy-to-netlify` | **`true`** | 部署前會確認 `web/index.html` 和 `web/settings.json` 存在且非空，再以 Netlify CLI 27 部署到正式站。 |
 | `netlify-site-id` | 無 | 部署時必填。 |
 
 ## 快取與執行器

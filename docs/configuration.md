@@ -40,7 +40,7 @@ description = "Explore {projectName} in 3D."
 
 ## 環境變數
 
-CLI 需要 `PTERODACTYL_PANEL_URL`（面板網址）與 `PTERODACTYL_API_KEY`（可讀取並下載備份的 Client API 金鑰）。可選填 `GH_TOKEN` 供工具查詢 GitHub Release。請在執行環境設定，避免將金鑰寫進 `config.toml`。使用 Actions 時請依[機密設定](../README.md#2-設定-github-secrets)傳入，workflow 會自行提供 `GH_TOKEN`。
+CLI 需要 `PTERODACTYL_PANEL_URL`（面板網址）與 `PTERODACTYL_API_KEY`（可讀取並下載備份的 Client API 金鑰）。可選填 `GH_TOKEN` 供工具查詢 GitHub Release。請在執行環境設定，避免將金鑰寫進 `config.toml`。使用 Actions 時請依[機密設定](../README.md#2-設定-github-secrets)傳入，workflow 只在執行檔的 `-h` 列出 `-force-render` 時提供 `GH_TOKEN` 給建置程序。`v1.4.0` 或無法辨識的版本仍可在沒有此權杖的情況下執行一般建置。
 
 ## 版本檢查
 
@@ -120,22 +120,22 @@ dimension: "minecraft:the_end"
 
 ## 地圖檢查
 
-**想保留現有圖磚但停止更新某張圖，請移除該圖的 `world` 欄位**，並保留圖磚來源。`world: ""` 會指向工作目錄，因此會讓建置失敗。
+**想保留現有圖磚但停止更新某張圖，請移除該圖的 `world` 欄位**。若 `web/maps/<id>/` 內沒有任何本機檔案，工具會警告。展示資料請另做長期備份，快取過期後 BlueMap 無法重建。`world: ""` 會指向工作目錄，因此會讓建置失敗。
 
-工具在自訂腳本執行後檢查 `config/maps/` 下的 `.conf` 和 `.json`。指定重畫清單時只檢查所選地圖的來源和圖磚。CLI 會拒絕多餘參數，例如 `-force-render false`。不需強制重畫時，請省略旗標或寫成 `-force-render=false`。BlueMap 優先使用 `dimensions/<namespace>/<key>/`，即使該目錄是空的。新版目錄不存在時才找舊路徑的 `region/`。
+工具在自訂腳本執行後檢查 `config/maps/` 下的 `.conf` 和 `.json`。指定重畫清單時，工具也會檢查未選取地圖的既有圖磚。若未選取的地圖沒有圖磚且有資料可畫，請先執行一般建置或將它一併選入，否則建置會失敗。缺圖但無法判讀來源時只警告。未選取地圖的來源設定錯誤不會擋下預檢。CLI 會拒絕多餘參數，例如 `-force-render false`。不需強制重畫時，請省略旗標或寫成 `-force-render=false`。BlueMap 優先使用 `dimensions/<namespace>/<key>/`，即使該目錄是空的。新版目錄不存在時才找舊路徑的 `region/`。
 
 | 結果 | 情況與處理方式 |
 |---|---|
-| 失敗 | 缺少 `config/maps/`、無法讀取設定檔、地圖 ID 衝突，或指定的 ID 空白、重複或不存在。請核對檔名與重畫清單。 |
+| 失敗 | 缺少 `config/maps/`、無法讀取所選地圖的設定檔、地圖 ID 衝突，或指定的 ID 空白、重複或不存在。請核對檔名與重畫清單。 |
 | 失敗 | 目標路徑找不到非空區域檔，但備份中同組世界的其他位置有該維度資料，或指定的世界有資料卻未解出。依訊息核對 `server_type`、`world` 與 `dimension`，也要留意空的新目錄遮住舊資料。 |
-| 失敗 | 使用早於 5.23 的 BlueMap，世界根目錄存在、維度沒有區域檔，但地圖已有圖磚。為了避免刪掉整張圖，工具會在啟動 Java 前停止。請升級到 5.23 以上，或移除 `world` 保留舊圖。 |
+| 失敗 | 使用早於 5.23 的 BlueMap，世界根目錄存在、維度沒有區域檔，但地圖已有 3D 圖磚。工具會在啟動 Java 前停止，避免刪光 3D 圖磚。若只剩 PNG，預檢只會警告。請升級到 5.23 以上，或移除 `world` 保留舊圖。 |
 | 警告 | 同組也找不到該維度資料時，該維度可能尚未有人造訪或已停用。若以相對路徑指定的世界根目錄不存在，BlueMap 會略過該圖。以 `world` 為例，同組包含 `world_nether` 和 `world_the_end`，自訂維度也會查舊 Bukkit 的 `world_<namespace>_<key>`。其他世界如 `creative_nether`、`world_old` 不會單獨造成失敗。 |
 | 警告 | 結構與 `server_type` 不符，或同組同一維度有兩份資料。只有主世界資料或新舊格式混用時，建議可能列出多個值。請核對實際使用的存檔。 |
 | 警告 | 目錄內沒有地圖檔，或因 `include`、替換、重複鍵等語法無法判讀來源。請檢查 BlueMap 的輸出。 |
 
 渲染開始時，工具會核對 BlueMap 實際載入的地圖數。扣除純展示地圖和已確認相對路徑缺少根目錄且無同組資料的地圖後，若載入數仍不足就中止。不存在的絕對路徑仍計入應載入數。若來源原本無法判讀，BlueMap 回報找不到區域時，工具會用輸出中的世界與維度比對備份。同組其他位置有資料就中止，否則警告該圖未更新。若已有區域檔，請檢查 `render-mask`。
 
-**早於 5.23 的 BlueMap 仍可能刪光來源無法判讀的地圖。** 此時工具會先警告並繼續渲染。所有版本都會在渲染後檢查 `web/maps/<id>/tiles/`。若原有的 3D 圖磚全部消失，或原先只有 PNG 圖磚的地圖失去所有圖磚，建置會失敗。這能阻止部署和儲存快取，無法還原本機檔案。請先備份。
+**早於 5.23 的 BlueMap 仍可能刪光來源無法判讀的地圖。** 此時工具會先警告並繼續渲染。所有版本都會在渲染後檢查 `web/maps/<id>/tiles/`。若原有的 3D 圖磚全部消失，或原先只有 PNG 圖磚的地圖失去所有圖磚，建置會失敗。這能阻止部署和儲存快取，無法還原本機檔案。請先備份。若刻意清空地圖，請刪除 `web/maps/<id>` 後重跑。在 Actions 上請改刪地圖快取。
 
 ## 下載備份
 
@@ -146,7 +146,7 @@ dimension: "minecraft:the_end"
 
 ## 前端同步
 
-使用[範例設定](../test/test-onlinemap/config)時，請先閱讀 `core.conf` 的下載條款。範例已啟用 `accept-download`，確認同意後才執行。在 `webapp.conf` 保持 `enabled: true`、`webroot: "web"` 和 `update-settings-file: true`。地圖使用 `storage: "file"`，在 `storages/file.conf` 設 `root: "web/maps"` 與 `compression: gzip`。
+使用[範例設定](../test/test-onlinemap/config)時，請先閱讀 `core.conf` 的下載條款。範例已啟用 `accept-download`，確認同意後才執行。在 `webapp.conf` 保持 `enabled: true`、`webroot: "web"` 和 `update-settings-file: true`。地圖使用 `storage: "file"`，在 `storages/file.conf` 設 `root: "web/maps"` 與 `compression: gzip`。Netlify 前端只支援 gzip。也可寫成 `compression: "bluemap:gzip"`。若本次更新的地圖使用檔案儲存且明確指定其他壓縮方式，工具會在啟動 Java 前停止。設定無法判讀、停用前端或使用其他 `webroot` 時會略過這項檢查。
 
 **目前不支援 `client-decompression`。** 在 `config/webapp.conf` 設 `client-decompression: false`。若渲染後 `web/settings.json` 的 `clientDecompression` 為 `true`，建置會失敗。Netlify 已用 gzip 標頭提供壓縮檔，前端再加副檔名會請求 `.gz.gz`。
 
@@ -185,5 +185,5 @@ cp branding/poi.svg web/assets/poi.svg
 
 - **先檢查本機世界目錄。** 若看到 `refusing to delete …: missing or invalid .bluemap-action ownership marker`，請先備份並移走舊目錄，再重新執行。工具會在新解出的每個世界根目錄建立空白的 `.bluemap-action` 一般檔案。下次執行會先刪除有此標記的目標目錄，即使這次備份缺少該世界。改用單一根目錄後，有標記的舊 `_nether` 和 `_the_end` 目錄也會清除。切勿替要保留的世界手動補標記。
 - **建置會提早停止。** 版本檢查不通過、主世界未解出任何檔案、備份分頁異常、分段或 gzip 驗證失敗、已知的 jar 摘要不符且重新下載仍無效，都會中止。地圖來源或載入失敗、無效的重畫清單、損壞的前端封裝、無法驗證網站設定、入口 JS 或壓縮路徑也會擋下建置。失敗後 workflow 不會部署或儲存這次的地圖快取。
-- **檢查設定與腳本。** 未知的 TOML 設定鍵會警告，無效路徑或選項會失敗。自訂腳本與 Java 不再繼承 `PTERODACTYL_*`、`GH_TOKEN`、`GITHUB_TOKEN`、`NETLIFY_AUTH_TOKEN`。只執行可信任的腳本。
+- **檢查設定與腳本。** 未知的 TOML 設定鍵會警告，無效路徑或選項會失敗。新版執行檔會過濾子程序環境，讓自訂腳本與 Java 不再繼承 `PTERODACTYL_*`、`GH_TOKEN`、`GITHUB_TOKEN`、`NETLIFY_AUTH_TOKEN`。`v1.4.0` 沒有這項保護。只執行可信任的腳本。
 - **檢查建置環境。** 自行編譯需要 Go 1.27.5 以上。使用已發佈的執行檔不需要 Go。前端預設同步，快取命中時預設改用[小型執行器](../README.md#快取與執行器)。

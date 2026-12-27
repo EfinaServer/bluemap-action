@@ -96,7 +96,8 @@ Select `force-render` under **Actions → Build Map → Run workflow**. Leave `f
 - Use a binary supporting `-force-render` and, for a selection, `-force-maps`. `v1.4.0` lacks these flags. The workflow checks `-h` before downloading the backup. Pin a compatible release tag with `bluemap-action-version` if needed.
 - IDs come from `.conf` or `.json` filenames in `config/maps/`. Strip the extension and replace each character outside ASCII letters, digits and underscores with an underscore. Selected IDs must exist before download and after scripts. A selection without `force-render` is ignored with a warning.
 - Only `workflow_dispatch` enables a forced run. Schedules cannot enable it and the CLI rejects forced runs with `GITHUB_EVENT_NAME=schedule`. Forced runs always use the large runner and still restore available cache.
-- A redraw cannot recover chunks missing lighting data. Unselected maps wait for the next normal build. If no previous tiles are available, build all maps before deploying.
+- BlueMap skips chunks with missing lighting data by default. A forced render cannot generate that data.
+- Unselected maps reuse existing tiles. If a map has renderable data but no local tiles, the build stops before Java starts. Run a normal build first or add the missing maps to the selection.
 - Builds and cache refreshes in a repository share the `bluemap-maps-{server-directory}` concurrency group. The running job continues, but only one run can wait per site. A later schedule or refresh can replace a queued manual redraw. Check that your run started.
 
 ## Build inputs
@@ -112,7 +113,7 @@ All inputs to [build-map.yml](.github/workflows/build-map.yml) are optional exce
 | `runs-on-cache-miss` | `blacksmith-8vcpu-ubuntu-2404` | Cache misses and forced renders. |
 | `force-render` | `false` | Force a redraw on manual runs. |
 | `force-maps` | `""` | Comma-separated map IDs for forced renders. |
-| `deploy-to-netlify` | **`true`** | Publish to production with Netlify CLI 27. |
+| `deploy-to-netlify` | **`true`** | Check that `web/index.html` and `web/settings.json` exist and are nonempty, then publish to production with Netlify CLI 27. |
 | `netlify-site-id` | None | Required for deployment. |
 
 ## Cache and runners
