@@ -94,10 +94,15 @@ unknown = "warn"
 			if tc == "missing credentials" {
 				opts.apiKey = ""
 			}
+			if tc == "success" {
+				t.Setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+				opts.force, opts.forceMaps = true, []string{"demo"}
+				write("config/maps/other.conf", "world: \"\"")
+			}
 			rendered := false
 			opts.render = func(ctx context.Context, jar string, options bluemap.RenderOptions) (time.Duration, []string, error) {
 				server, mc := options.Input.ServerDir, options.MinecraftVersion
-				if len(options.Maps) != 1 || options.Maps[0].ID != "demo" {
+				if len(options.Maps) != 1 || options.Maps[0].ID != "demo" || options.Force != opts.force || len(options.Input.OnlyMaps) != len(opts.forceMaps) {
 					t.Fatalf("wrong selection: %+v", options.Maps)
 				}
 				rendered = true
@@ -146,7 +151,7 @@ unknown = "warn"
 				}
 			}
 			if tc == "success" {
-				if !strings.Contains(summary, "monitor warning") {
+				if !strings.Contains(summary, "monitor warning") || !strings.Contains(summary, "Force Render** | true") || !strings.Contains(summary, "Force Maps** | demo") {
 					t.Error("missing render warning")
 				}
 				content, err := os.ReadFile(filepath.Join(dir, "web/assets/index-test.js"))
@@ -155,5 +160,34 @@ unknown = "warn"
 				}
 			}
 		})
+	}
+}
+
+func TestForceGuards(t *testing.T) {
+	dir := t.TempDir()
+	opts := runOptions{serverDir: dir, notices: notice.New(io.Discard, io.Discard, false), force: true, forceMaps: []string{"missing"}}
+	t.Setenv("GITHUB_EVENT_NAME", "schedule")
+	if err := run(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "schedule") {
+		t.Fatalf("schedule: %v", err)
+	}
+	t.Setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+	if err := os.MkdirAll(filepath.Join(dir, "config/maps"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("server_id='demo'\nserver_type='plugin'\nworld_name='world'\nmc_version='26.3'\nbluemap_version='5.29'"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected panel access") }))
+	defer panel.Close()
+	opts.panelURL, opts.apiKey = panel.URL, "test"
+	if err := run(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "unknown map ID") {
+		t.Fatalf("map: %v", err)
+	}
+	opts.force = false
+	opts.apiKey = ""
+	opts.notices = notice.New(io.Discard, io.Discard, false)
+	_ = run(t.Context(), opts)
+	if entries := opts.notices.Entries(); len(entries) < 1 || !strings.Contains(entries[0].Message, "-force-maps") {
+		t.Fatalf("missing warning: %v", entries)
 	}
 }

@@ -33,6 +33,8 @@ func fmtDuration(d time.Duration) string {
 
 // buildSummary collects data during the run for the GitHub Step Summary.
 type buildSummary struct {
+	force       bool
+	forceMaps   []string
 	toolVersion string
 	projectName string
 	config      config.ServerConfig
@@ -104,6 +106,12 @@ func (s *buildSummary) write(w io.Writer, entries []notice.Entry) error {
 	row("Download + Extraction", duration(s.downloadDur))
 
 	section("🔨 Render")
+	row("Force Render", fmt.Sprint(s.force))
+	maps := strings.Join(s.forceMaps, ", ")
+	if s.force && len(s.forceMaps) == 0 {
+		maps = "All"
+	}
+	row("Force Maps", maps)
 	row("BlueMap CLI Duration", duration(s.renderDur))
 
 	out.WriteString("\n### 🌍 World Sizes\n\n| World | Size |\n|:---|---:|\n")
